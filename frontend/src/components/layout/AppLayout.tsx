@@ -22,6 +22,7 @@ import { HelpPanel } from "@/components/help/HelpPanel";
 
 export function AppLayout() {
   const { sidebarWidth, setSidebarWidth, loadDefaultAddress } = useAppStore();
+  const [storageIssue, setStorageIssue] = useState("");
   const [isResizing, setIsResizing] = useState(false);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const { t, i18n } = useTranslation();
@@ -77,6 +78,10 @@ export function AppLayout() {
 
   useEffect(() => {
     void loadDefaultAddress();
+    void window.go.main.App.StorageError().then(err => { if (err) setStorageIssue(err); });
+    const failed = () => setStorageIssue("draft");
+    window.addEventListener("rpccall:draft-storage-error", failed);
+    return () => window.removeEventListener("rpccall:draft-storage-error", failed);
   }, [loadDefaultAddress]);
 
   return (
@@ -142,6 +147,11 @@ export function AppLayout() {
         </div>
       </div>
 
+      {storageIssue && (
+        <div role="alert" className="text-[var(--state-error)] px-3 py-1 text-xs">
+          {storageIssue === "draft" ? t("rpc.draftError") : t("rpc.storageError", { error: storageIssue })}
+        </div>
+      )}
       <TabBar />
 
       <div className="flex flex-1 min-h-0">

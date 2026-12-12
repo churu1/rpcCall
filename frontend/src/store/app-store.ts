@@ -1,3 +1,4 @@
+import { draftSession, parseDrafts } from "@/lib/request-data";
 import { create } from "zustand";
 import type { ProtoImportSource } from "@/lib/proto-import-groups";
 import { fetchProtoSources, type ProtoSourcesLoadStatus } from "@/lib/proto-source-api";
@@ -72,17 +73,25 @@ export interface Tab {
   projectId: string | null;
   collectionRequestId?: number;
   savedSnapshot?: string;
+  savedRequest?: SavedRequest;
+  responseSource?: MetadataSourceRequest;
+  tlsAddress?: string;
+  restored?: boolean;
+  assertionResults?: {passed: boolean; message: string}[];
   isDirty?: boolean;
 }
 
-const DIRTY_TRACKED_KEYS = ["address", "requestBody", "metadata", "useTls", "certPath", "keyPath", "caPath"] as const;
+const DIRTY_TRACKED_KEYS = ["timeoutSec", "projectId", "method", "address", "requestBody", "metadata", "useTls", "certPath", "keyPath", "caPath"] as const;
 const INITIAL_TAB_ADDRESS = "localhost:50051";
 
 function buildSavedSnapshot(tab: Tab): string {
   const snapshot = {
+    projectId: tab.projectId,
+    method: tab.method?.fullName,
+    timeoutSec: tab.timeoutSec,
     address: tab.address,
     requestBody: tab.requestBody,
-    metadata: tab.metadata.filter((m) => m.enabled && m.key.trim()).map((m) => ({ key: m.key.trim(), value: m.value })),
+    metadata: tab.metadata,
     useTls: tab.useTls,
     certPath: tab.certPath,
     keyPath: tab.keyPath,
@@ -168,7 +177,7 @@ function applyDefaultAddressToTab(tab: Tab, defaultAddress: string): string {
 
 function shouldHydrateInitialTabAddress(tab: Tab): boolean {
   return (
-    tab.address === INITIAL_TAB_ADDRESS &&
+    !tab.restored && tab.address === INITIAL_TAB_ADDRESS &&
     tab.method === null &&
     !tab.collectionRequestId &&
     tab.responseBody === "" &&
@@ -177,11 +186,13 @@ function shouldHydrateInitialTabAddress(tab: Tab): boolean {
 }
 
 function loadDefaultAddressTls(tabId: string, address: string, get: () => AppState) {
+  if (address.includes("{{")) return;
   void window.go.main.App.GetAddressTLSSettings(address).then((settings) => {
     if (!settings) return;
     const current = get().tabs.find((t) => t.id === tabId);
-    if (current?.address !== address) return;
+    if (current?.address !== address || current.tlsAddress === address) return;
     get().updateTab(tabId, {
+      tlsAddress: address,
       useTls: settings.useTls,
       certPath: settings.certPath,
       keyPath: settings.keyPath,
@@ -192,14 +203,26 @@ function loadDefaultAddressTls(tabId: string, address: string, get: () => AppSta
   });
 }
 
+const sessionKey = "rpccall:request-drafts:v1";
+function initialSession() {
+  try {
+    const draft = parseDrafts(localStorage.getItem(sessionKey));
+    if (draft) {
+      const tabs = draft.tabs.map(d => ({ ...createTab(), ...d, restored: true }));
+      const active = tabs[draft.activeIndex];
+      return { tabs, activeTabId: active.id, activeProjectId: active.projectId };
+    }
+  } catch { /* Storage can be disabled. */ }
+  const first = createTab();
+  return { tabs: [first], activeTabId: first.id, activeProjectId: null };
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   protoFiles: [],
   protoProjects: [],
   protoSourcesByProject: {},
   protoSourcesStatus: {},
-  activeProjectId: null,
-  tabs: [createTab()],
-  activeTabId: "tab-1",
+  ...initialSession(),
   defaultAddress: "",
   sidebarWidth: 280,
 
@@ -285,6 +308,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const defaultAddress = applyDefaultAddressToTab(tab, state.defaultAddress);
     if (!defaultAddress && active) {
       tab.address = active.address;
+      tab.tlsAddress = active.tlsAddress;
       tab.useTls = active.useTls;
       tab.certPath = active.certPath;
       tab.keyPath = active.keyPath;
@@ -365,7 +389,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   clearCollectionLink: (id) =>
     set((state) => ({
       tabs: state.tabs.map((t) =>
-        t.id === id ? { ...t, collectionRequestId: undefined, savedSnapshot: undefined, isDirty: false } : t
+        t.id === id ? { ...t, collectionRequestId: undefined, savedRequest: undefined, savedSnapshot: undefined, isDirty: false } : t
       ),
     })),
 
@@ -445,3 +469,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSidebarWidth: (width) => set({ sidebarWidth: width }),
 }));
+
+// The response, event subscriptions and loading state only live in memory.
+let draftTimer: number | undefined;
+function persistDrafts() {
+  window.clearTimeout(draftTimer);
+  const { tabs, activeTabId } = useAppStore.getState();
+  try {
+    localStorage.setItem(sessionKey, draftSession(tabs, tabs.findIndex(t => t.id === activeTabId)));
+  } catch {
+    window.dispatchEvent(new Event("rpccall:draft-storage-error"));
+  }
+}
+useAppStore.subscribe((state, prev) => {
+  if (state.tabs === prev.tabs && state.activeTabId === prev.activeTabId) return;
+  window.clearTimeout(draftTimer);
+  draftTimer = window.setTimeout(persistDrafts, 150);
+});
+window.addEventListener("pagehide", persistDrafts);
+window.addEventListener("blur", persistDrafts);

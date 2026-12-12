@@ -24,6 +24,11 @@ import (
 )
 
 type App struct {
+	callsMu         sync.Mutex
+	calls           map[string]context.CancelFunc
+	protoMu         sync.Mutex
+	protoVersions   map[string]string
+	storeError      string
 	ctx             context.Context
 	caller          *grpclib.Caller
 	decoder         *grpclib.Decoder
@@ -62,10 +67,12 @@ func NewApp() *App {
 	mockServer := grpclib.NewMockServer()
 	mockServer.SetParser(parser)
 
+	var storeError string
 	historyStore, err := history.NewStore()
 	if err != nil {
 		logger.Error("failed to init history store: %v", err)
 		historyStore = nil
+		storeError = err.Error()
 	}
 
 	aiClient, err := ai.NewClient()
@@ -80,6 +87,7 @@ func NewApp() *App {
 		reflection: reflection,
 		mockServer: mockServer,
 		history:    historyStore,
+		storeError: storeError,
 		aiClient:   aiClient,
 	}
 }
@@ -89,6 +97,12 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.callsMu.Lock()
+	for _, cancel := range a.calls {
+		cancel()
+	}
+	a.callsMu.Unlock()
+	_ = a.StopBenchmark()
 	a.mockServer.Stop()
 	if a.history != nil {
 		a.history.Close()
@@ -141,7 +155,10 @@ func (a *App) OpenProtoFileDialog(projectID string) ([]models.ProtoFile, error) 
 	} else {
 		logger.Info("ParseProtoFiles success: %d files parsed", len(result))
 		if a.history != nil {
-			a.history.SaveProtoSource(projectID, "file", selection, importPaths)
+			if _, err := a.history.SaveProtoSource(projectID, "file", selection, importPaths); err != nil {
+				return nil, err
+			}
+			a.rememberSources(projectID)
 		}
 	}
 	return result, err
@@ -169,7 +186,10 @@ func (a *App) OpenProtoDirDialog(projectID string) ([]models.ProtoFile, error) {
 	if err != nil {
 		logger.Error("ParseDirectory failed: %v", err)
 	} else if a.history != nil {
-		a.history.SaveProtoSource(projectID, "directory", dir, nil)
+		if _, err := a.history.SaveProtoSource(projectID, "directory", dir, nil); err != nil {
+			return nil, err
+		}
+		a.rememberSources(projectID)
 	}
 	return result, err
 }
@@ -178,9 +198,9 @@ func (a *App) ParseProtoFiles(projectID string, filePaths []string, importPaths 
 	return a.parser.ParseFilesWithProject(projectID, filePaths, importPaths)
 }
 
-func (a *App) ListServicesViaReflection(address string) ([]models.ServiceDefinition, error) {
+func (a *App) ListServicesViaReflection(projectID, address string) ([]models.ServiceDefinition, error) {
 	logger.Info("ListServicesViaReflection: %s", address)
-	result, err := a.reflection.ListServices(address)
+	result, err := a.reflection.ListServices(projectID, address)
 	if err != nil {
 		logger.Error("reflection failed for %s: %v", address, err)
 	} else {
@@ -206,14 +226,14 @@ func (a *App) GetMethodTemplate(projectID, serviceName, methodName string) strin
 		}
 	}
 	if a.reflection != nil {
-		if svcDesc := a.reflection.GetServiceDescriptor(serviceName); svcDesc != nil {
+		if svcDesc := a.reflection.GetServiceDescriptor(projectID, serviceName); svcDesc != nil {
 			for _, md := range svcDesc.GetMethods() {
 				if md.GetName() == methodName {
 					return grpclib.GenerateDefaultJSON(md.GetInputType())
 				}
 			}
 		}
-		for _, svcDesc := range a.reflection.GetAllServiceDescriptors() {
+		for _, svcDesc := range a.reflection.GetAllServiceDescriptors(projectID) {
 			if svcDesc.GetName() != serviceName && svcDesc.GetFullyQualifiedName() != serviceName {
 				continue
 			}
@@ -254,26 +274,6 @@ func (a *App) SelectDecodeFile() (string, error) {
 	return selection, nil
 }
 
-func (a *App) resolveEnvVariables(req *models.GrpcRequest) {
-	req.Address = normalizeAddress(req.Address)
-	if a.history == nil {
-		return
-	}
-	env, _ := a.history.GetActiveEnvironment()
-	if env == nil || len(env.Variables) == 0 {
-		return
-	}
-	for k, v := range env.Variables {
-		placeholder := "{{" + k + "}}"
-		req.Address = strings.ReplaceAll(req.Address, placeholder, v)
-		req.Body = strings.ReplaceAll(req.Body, placeholder, v)
-		for i := range req.Metadata {
-			req.Metadata[i].Value = strings.ReplaceAll(req.Metadata[i].Value, placeholder, v)
-		}
-	}
-	req.Address = normalizeAddress(req.Address)
-}
-
 // normalizeAddress removes whitespace characters from the address to avoid
 // connection failures caused by accidentally pasted spaces (e.g. leading
 // space in " localhost:50051"). Spaces inside a valid host:port are never
@@ -282,65 +282,24 @@ func normalizeAddress(address string) string {
 	return strings.Join(strings.Fields(address), "")
 }
 
-func (a *App) InvokeUnary(req models.GrpcRequest) (*models.GrpcResponse, error) {
-	a.resolveEnvVariables(&req)
-	logger.Info("InvokeUnary: %s %s/%s", req.Address, req.ServiceName, req.MethodName)
-	resp, err := a.caller.InvokeUnary(req)
-	if err == nil && resp != nil && a.history != nil {
-		a.history.Save(req, *resp)
-	}
-	return resp, err
-}
-
 func (a *App) ValidateRequestBody(req models.GrpcRequest) []models.RequestValidationError {
-	a.resolveEnvVariables(&req)
 	return a.caller.ValidateRequestJSON(req)
 }
 
-func (a *App) InvokeClientStream(req models.GrpcRequest) (*models.GrpcResponse, error) {
-	a.resolveEnvVariables(&req)
-	resp, err := a.caller.InvokeClientStream(req)
-	if err == nil && resp != nil && a.history != nil {
-		a.history.Save(req, *resp)
-	}
-	return resp, err
-}
-
-func (a *App) InvokeServerStream(req models.GrpcRequest) error {
-	a.resolveEnvVariables(&req)
-	return a.caller.InvokeServerStream(req,
-		func(msg string) {
-			runtime.EventsEmit(a.ctx, "stream:message", msg)
-		},
-		func(resp models.GrpcResponse) {
-			if a.history != nil {
-				a.history.Save(req, resp)
-			}
-			runtime.EventsEmit(a.ctx, "stream:done", resp)
-		},
-	)
-}
-
-func (a *App) InvokeBidiStream(req models.GrpcRequest) error {
-	a.resolveEnvVariables(&req)
-	return a.caller.InvokeBidiStream(req,
-		func(msg string) {
-			runtime.EventsEmit(a.ctx, "stream:message", msg)
-		},
-		func(resp models.GrpcResponse) {
-			if a.history != nil {
-				a.history.Save(req, resp)
-			}
-			runtime.EventsEmit(a.ctx, "stream:done", resp)
-		},
-	)
-}
-
-func (a *App) InvokeChain(steps []models.ChainStep) (*models.ChainResult, error) {
+func (a *App) InvokeChain(requestID string, steps []models.ChainStep) (*models.ChainResult, error) {
 	if len(steps) == 0 {
 		return nil, fmt.Errorf("no steps provided")
 	}
 
+	ctx, done, err := a.beginCall(requestID)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	env, err := a.GetActiveEnvironment()
+	if err != nil {
+		return nil, err
+	}
 	result := &models.ChainResult{}
 	var prevResponse interface{}
 
@@ -349,6 +308,9 @@ func (a *App) InvokeChain(steps []models.ChainStep) (*models.ChainResult, error)
 	for i, step := range steps {
 		req := models.GrpcRequest{
 			ProjectID:   step.ProjectID,
+			TLSAddress:  step.TLSAddress,
+			TimeoutSec:  step.TimeoutSec,
+			MethodType:  models.MethodTypeUnary,
 			Address:     step.Address,
 			ServiceName: step.ServiceName,
 			MethodName:  step.MethodName,
@@ -360,8 +322,10 @@ func (a *App) InvokeChain(steps []models.ChainStep) (*models.ChainResult, error)
 			CaPath:      step.CaPath,
 		}
 
-		a.resolveEnvVariables(&req)
-
+		req, err = a.prepareRequest(req, env)
+		if err != nil {
+			return nil, fmt.Errorf("step %d: %w", i+1, err)
+		}
 		if i > 0 && prevResponse != nil {
 			req.Body = re.ReplaceAllStringFunc(req.Body, func(match string) string {
 				groups := re.FindStringSubmatch(match)
@@ -376,14 +340,14 @@ func (a *App) InvokeChain(steps []models.ChainStep) (*models.ChainResult, error)
 			})
 		}
 
-		resp, err := a.caller.InvokeUnary(req)
+		resp, err := a.caller.InvokeUnaryContext(ctx, req)
 		stepResult := models.ChainStepResult{Index: i}
 
 		if err != nil {
 			stepResult.Error = err.Error()
 			stepResult.StatusCode = "ERROR"
 			result.Steps = append(result.Steps, stepResult)
-			runtime.EventsEmit(a.ctx, "chain:step", stepResult)
+			runtime.EventsEmit(a.ctx, "chain:step:"+requestID, stepResult)
 			return result, nil
 		}
 
@@ -397,7 +361,7 @@ func (a *App) InvokeChain(steps []models.ChainStep) (*models.ChainResult, error)
 		}
 
 		result.Steps = append(result.Steps, stepResult)
-		runtime.EventsEmit(a.ctx, "chain:step", stepResult)
+		runtime.EventsEmit(a.ctx, "chain:step:"+requestID, stepResult)
 
 		// Parse response for next step
 		prevResponse = nil
@@ -501,19 +465,15 @@ func (a *App) ClearDefaultAddress() error {
 }
 
 func (a *App) GetAddressTLSSettings(address string) (*history.AddressTLSSettings, error) {
-	if a.history == nil {
-		return nil, nil
-	}
 	address = strings.TrimSpace(address)
 	if address == "" {
 		return nil, fmt.Errorf("address cannot be empty")
 	}
-	settings, err := a.history.GetAddressTLSSettings(address)
-	if err != nil {
-		return nil, err
-	}
-	if settings != nil {
-		return settings, nil
+	if a.history != nil {
+		settings, err := a.history.GetAddressTLSSettings(address)
+		if err != nil || settings != nil {
+			return settings, err
+		}
 	}
 	return &history.AddressTLSSettings{
 		Address: address,
@@ -548,7 +508,11 @@ func (a *App) DeleteProtoProject(projectID string) error {
 	if a.history == nil {
 		return nil
 	}
+	a.reflection.ClearProject(projectID)
 	a.parser.ClearProject(projectID)
+	a.protoMu.Lock()
+	delete(a.protoVersions, projectID)
+	a.protoMu.Unlock()
 	return a.history.DeleteProtoProject(projectID)
 }
 
@@ -577,27 +541,30 @@ func (a *App) LoadSavedProtos(projectID string) ([]models.ProtoFile, error) {
 		projectNames[p.ID] = p.Name
 	}
 
+	next := grpclib.NewProtoParser()
 	var allFiles []models.ProtoFile
 	for _, src := range sources {
 		var files []models.ProtoFile
 		var parseErr error
 		switch src.SourceType {
 		case "file":
-			if _, statErr := os.Stat(src.Path); statErr != nil {
+			if _, statErr := os.Stat(src.Path); os.IsNotExist(statErr) {
 				logger.Info("saved proto file no longer exists, skipping: %s", src.Path)
 				continue
 			}
-			files, parseErr = a.parser.ParseFilesWithProject(projectID, []string{src.Path}, src.ImportPaths)
+			files, parseErr = next.ParseFilesWithProject(projectID, []string{src.Path}, src.ImportPaths)
 		case "directory":
-			if _, statErr := os.Stat(src.Path); statErr != nil {
+			if _, statErr := os.Stat(src.Path); os.IsNotExist(statErr) {
 				logger.Info("saved proto dir no longer exists, skipping: %s", src.Path)
 				continue
 			}
-			files, parseErr = a.parser.ParseDirectoryWithProject(projectID, src.Path)
+			files, parseErr = next.ParseDirectoryWithProject(projectID, src.Path)
 		}
 		if parseErr != nil {
-			logger.Error("failed to reload proto source %s: %v", src.Path, parseErr)
-			continue
+			if src.SourceType == "directory" && strings.HasPrefix(parseErr.Error(), "no .proto files found") {
+				continue
+			}
+			return nil, fmt.Errorf("%s: %w", src.Path, parseErr)
 		}
 		for i := range files {
 			files[i].ProjectID = projectID
@@ -605,6 +572,8 @@ func (a *App) LoadSavedProtos(projectID string) ([]models.ProtoFile, error) {
 		}
 		allFiles = append(allFiles, files...)
 	}
+	a.parser.ReplaceProject(projectID, next)
+	a.rememberSources(projectID)
 	logger.Info("loaded %d proto files from %d saved sources", len(allFiles), len(sources))
 	return allFiles, nil
 }
@@ -620,7 +589,11 @@ func (a *App) ClearProtoSources(projectID string) error {
 	if a.history == nil {
 		return nil
 	}
+	a.reflection.ClearProject(projectID)
 	a.parser.ClearProject(projectID)
+	a.protoMu.Lock()
+	delete(a.protoVersions, projectID)
+	a.protoMu.Unlock()
 	return a.history.ClearProtoSources(projectID)
 }
 
@@ -799,7 +772,11 @@ func (a *App) RefreshMetadataProfile(address string) (*history.MetadataProfile, 
 		CaPath:      source.CaPath,
 		TimeoutSec:  source.TimeoutSec,
 	}
-	a.resolveEnvVariables(&req)
+	env, err := a.GetActiveEnvironment()
+	if err != nil {
+		return nil, err
+	}
+	resolveVariables(&req, env)
 
 	var resp *models.GrpcResponse
 	switch source.MethodType {
@@ -851,7 +828,11 @@ func (a *App) RefreshMetadataProfileByID(id int64) (*history.MetadataProfile, er
 		CaPath:      source.CaPath,
 		TimeoutSec:  source.TimeoutSec,
 	}
-	a.resolveEnvVariables(&req)
+	env, err := a.GetActiveEnvironment()
+	if err != nil {
+		return nil, err
+	}
+	resolveVariables(&req, env)
 
 	var resp *models.GrpcResponse
 	switch source.MethodType {
@@ -946,6 +927,33 @@ func jsonPathString(payload interface{}, path string) (string, bool) {
 // --- Benchmark ---
 
 func (a *App) StartBenchmark(req models.GrpcRequest, cfg models.BenchmarkConfig) error {
+	env, err := a.GetActiveEnvironment()
+	if err != nil {
+		return err
+	}
+	if (env == nil && req.EnvironmentID != 0) || (env != nil && (env.ID != req.EnvironmentID || env.IsProduction != req.IsProduction)) {
+		return fmt.Errorf("environment changed, please retry")
+	}
+	if env != nil && env.IsProduction {
+		load := fmt.Sprintf("总请求数 / Requests %d", cfg.TotalRequests)
+		if cfg.Mode != "count" {
+			load = fmt.Sprintf("持续时间 / Duration %d s", cfg.DurationSec)
+		}
+		if cfg.Mode == "qps" {
+			load += fmt.Sprintf(" · %d QPS", cfg.TargetQPS)
+		}
+		answer, err := runtime.MessageDialog(a.ctx, runtime.MessageDialogOptions{
+			Type: runtime.WarningDialog, Title: "生产环境压测 / Production benchmark",
+			Message: fmt.Sprintf("%s • %s\n%s/%s\n并发 / Concurrency %d · %s", env.Name, req.Address, req.ServiceName, req.MethodName, grpclib.BenchmarkConcurrency(cfg), load),
+			Buttons: []string{"取消 / Cancel", "开始压测 / Run"}, DefaultButton: "取消 / Cancel", CancelButton: "取消 / Cancel",
+		})
+		if err != nil {
+			return err
+		}
+		if answer != "开始压测 / Run" {
+			return fmt.Errorf("已取消压测 / Benchmark cancelled")
+		}
+	}
 	a.benchmarkMu.Lock()
 	if a.benchmarkCancel != nil {
 		a.benchmarkMu.Unlock()
@@ -1162,14 +1170,14 @@ func (a *App) GetMessageFields(projectID, serviceName, methodName string) []mode
 		return fields
 	}
 	if a.reflection != nil {
-		if svcDesc := a.reflection.GetServiceDescriptor(serviceName); svcDesc != nil {
+		if svcDesc := a.reflection.GetServiceDescriptor(projectID, serviceName); svcDesc != nil {
 			for _, md := range svcDesc.GetMethods() {
 				if md.GetName() == methodName {
 					return grpclib.ExtractFieldsFromDesc(md.GetInputType())
 				}
 			}
 		}
-		for _, svcDesc := range a.reflection.GetAllServiceDescriptors() {
+		for _, svcDesc := range a.reflection.GetAllServiceDescriptors(projectID) {
 			if svcDesc.GetName() != serviceName && svcDesc.GetFullyQualifiedName() != serviceName {
 				continue
 			}
@@ -1469,7 +1477,7 @@ func (a *App) ExportWorkspace() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("marshal export: %w", err)
 	}
-	if err := os.WriteFile(savePath, data, 0644); err != nil {
+	if err := os.WriteFile(savePath, data, 0600); err != nil {
 		return "", fmt.Errorf("write file: %w", err)
 	}
 	return savePath, nil
@@ -1508,26 +1516,13 @@ func (a *App) ImportWorkspace() error {
 		}
 	}
 	for _, env := range exp.Environments {
-		created, err := a.history.SaveEnvironment(env.Name, env.Variables)
+		created, err := a.history.SaveEnvironmentSettings(0, env.Name, env.Variables, env.Color, env.IsProduction)
 		if err != nil {
 			logger.Error("import environment %s: %v", env.Name, err)
 			continue
 		}
 		if env.IsActive && created != nil {
 			_ = a.history.SetActiveEnvironment(created.ID)
-		}
-	}
-	for _, col := range exp.Collections {
-		created, err := a.history.SaveCollection(col.Name)
-		if err != nil {
-			logger.Error("import collection %s: %v", col.Name, err)
-			continue
-		}
-		for _, req := range col.Requests {
-			req.CollectionID = created.ID
-			if _, err := a.history.SaveRequest(req); err != nil {
-				logger.Error("import request %s: %v", req.Name, err)
-			}
 		}
 	}
 	for _, profile := range exp.MetadataProfiles {
@@ -1546,6 +1541,23 @@ func (a *App) ImportWorkspace() error {
 		}
 		if exportedID != "" {
 			projectIDMap[exportedID] = created.ID
+		}
+	}
+	for _, col := range exp.Collections {
+		created, err := a.history.SaveCollection(col.Name)
+		if err != nil {
+			logger.Error("import collection %s: %v", col.Name, err)
+			continue
+		}
+		for _, req := range col.Requests {
+			req.ID = 0
+			if pid := projectIDMap[req.ProjectID]; pid != "" {
+				req.ProjectID = pid
+			}
+			req.CollectionID = created.ID
+			if _, err := a.history.SaveRequest(req); err != nil {
+				logger.Error("import request %s: %v", req.Name, err)
+			}
 		}
 	}
 	for _, src := range exp.ProtoSources {

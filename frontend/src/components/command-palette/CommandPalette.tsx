@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { useAppStore, type ServiceMethod } from "@/store/app-store";
+import { useAppStore } from "@/store/app-store";
 import { useTranslation } from "react-i18next";
 import {
+  Bookmark,
   Plus,
   Send,
   FileSearch,
@@ -27,6 +28,8 @@ import { useThemeStore } from "@/store/theme-store";
 import { useFontScaleStore } from "@/store/font-scale-store";
 import { scoreFuzzyText } from "@/lib/fuzzy-search";
 import { useCommandPaletteData, type PaletteMethodItem } from "@/hooks/useCommandPaletteData";
+import { useCollectionSearch } from "@/components/collection/useCollectionSearch";
+import { openSavedRequest } from "@/lib/request-runner";
 import { SearchableSelect } from "@/components/ui/SearchableSelect";
 
 interface CommandItem {
@@ -35,6 +38,7 @@ interface CommandItem {
   category: string;
   icon: React.ReactNode;
   shortcut?: string;
+  hint?: string;
   action: () => void;
 }
 
@@ -348,7 +352,33 @@ export function CommandPalette() {
       .map((x) => x.c);
   }, [query, commands]);
 
-  const totalItems = filteredCommands.length + filteredMethods.length;
+  const favorites = useCollectionSearch(open ? query : "");
+  const groupedCommands = useMemo(() => {
+    const groups: Record<string, CommandItem[]> = {};
+    for (const cmd of filteredCommands) {
+      (groups[cmd.category] ??= []).push(cmd);
+    }
+    const rows = favorites?.rows.filter(req => searchAllProjects || !scopedProjectId
+      || !req.projectId || req.projectId === scopedProjectId);
+    if (rows?.length) {
+      const category = t("collections.title") + " (" + Math.min(50, rows.length) + "/" + rows.length + ")";
+      groups[category] = rows.slice(0, 50).map(req => ({
+        id: "favorite-" + req.id,
+        label: req.name + " · " + req.serviceName + "/" + req.methodName,
+        category,
+        icon: <Bookmark size={14} />,
+        hint: projectNameById[req.projectId],
+        action: () => {
+          close();
+          openSavedRequest(req).catch(err => window.alert(String(err)));
+        },
+      }));
+    }
+    return groups;
+  }, [filteredCommands, favorites, t, close, searchAllProjects, scopedProjectId, projectNameById]);
+  // Keyboard selection must follow the visual group order, including newly fetched favorites.
+  const visibleCommands = useMemo(() => Object.values(groupedCommands).flat(), [groupedCommands]);
+  const totalItems = visibleCommands.length + filteredMethods.length;
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -380,19 +410,20 @@ export function CommandPalette() {
   }, [addTab, updateTab, close]);
 
   const executeSelected = useCallback(() => {
-    if (selectedIndex < filteredCommands.length) {
-      filteredCommands[selectedIndex].action();
+    if (selectedIndex < visibleCommands.length) {
+      visibleCommands[selectedIndex].action();
     } else {
-      const methodIdx = selectedIndex - filteredCommands.length;
+      const methodIdx = selectedIndex - visibleCommands.length;
       const item = filteredMethods[methodIdx];
       if (item) {
         openMethod(item);
       }
     }
-  }, [selectedIndex, filteredCommands, filteredMethods, openMethod]);
+  }, [selectedIndex, visibleCommands, filteredMethods, openMethod]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "k") {
         e.preventDefault();
         setOpen((prev) => !prev);
@@ -512,12 +543,6 @@ export function CommandPalette() {
 
   let itemIndex = 0;
 
-  const groupedCommands: Record<string, CommandItem[]> = {};
-  for (const cmd of filteredCommands) {
-    if (!groupedCommands[cmd.category]) groupedCommands[cmd.category] = [];
-    groupedCommands[cmd.category].push(cmd);
-  }
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center pt-[15vh]"
@@ -618,7 +643,8 @@ export function CommandPalette() {
                     onMouseEnter={() => { if (!keyboardNavRef.current) setSelectedIndex(idx); }}
                   >
                     <span className="text-[var(--text-muted)]">{cmd.icon}</span>
-                    <span className="flex-1">{cmd.label}</span>
+                    <span className="flex-1 truncate" title={cmd.label}>{cmd.label}</span>
+                    {cmd.hint && <span className="max-w-32 shrink-0 truncate text-[11px] text-[var(--text-muted)]">{cmd.hint}</span>}
                     {cmd.shortcut && (
                       <kbd className="text-[10px] text-[var(--text-muted)] bg-[var(--surface-2)] px-1.5 py-0.5 rounded font-mono flex items-center gap-0.5 border border-[var(--line-soft)]">
                         {cmd.shortcut}
@@ -683,9 +709,10 @@ export function CommandPalette() {
           )}
 
           {/* Empty state */}
-          {totalItems === 0 && (
+          {favorites?.error && <p role="alert" className="px-4 py-2 text-xs text-[var(--state-error)]">{favorites.error}</p>}
+          {totalItems === 0 && !favorites?.error && (
             <div className="px-4 py-8 text-center text-sm text-[var(--text-muted)]">
-              {t("command.noResults")}
+              {t(query.trim() && !favorites ? "collections.loading" : "command.noResults")}
             </div>
           )}
         </div>

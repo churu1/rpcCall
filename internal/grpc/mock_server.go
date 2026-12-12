@@ -90,7 +90,7 @@ func (m *MockServer) findMethodDescriptor(fullMethod string) (*desc.MethodDescri
 		return nil, fmt.Errorf("proto parser not configured")
 	}
 
-	for projectID := range parser.fileDescriptors {
+	for _, projectID := range parser.projectIDs() {
 		for _, fd := range parser.GetAllFileDescriptorsByProject(projectID) {
 			for _, svc := range fd.GetServices() {
 				if svc.GetFullyQualifiedName() != serviceName && svc.GetName() != serviceName {

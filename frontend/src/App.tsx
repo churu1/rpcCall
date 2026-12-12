@@ -48,7 +48,15 @@ function App() {
       .querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")
       .forEach(applyNoSuggestAttrs);
 
-    // Lightweight lazy patch for dynamically created inputs.
+    const observer = new MutationObserver(records => {
+      for (const record of records) record.addedNodes.forEach(node => {
+        if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) applyNoSuggestAttrs(node);
+        else if (node instanceof Element) node.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea").forEach(applyNoSuggestAttrs);
+      });
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    // Reapply on focus for controls that reset their attributes.
     const onFocusIn = (ev: FocusEvent) => {
       const target = ev.target;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
@@ -56,7 +64,7 @@ function App() {
       }
     };
     document.addEventListener("focusin", onFocusIn);
-    return () => document.removeEventListener("focusin", onFocusIn);
+    return () => { observer.disconnect(); document.removeEventListener("focusin", onFocusIn); };
   }, []);
 
   return (

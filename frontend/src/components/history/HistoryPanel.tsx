@@ -1,3 +1,4 @@
+import { replayMethod } from "@/lib/request-runner";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/store/app-store";
@@ -24,6 +25,9 @@ interface HistoryEntry {
 }
 
 interface HistoryDetail {
+  projectId: string;
+  methodType: string;
+  timeoutSec: number;
   id: number;
   timestamp: string;
   address: string;
@@ -45,7 +49,8 @@ interface HistoryDetail {
 
 export function HistoryPanel() {
   const { t } = useTranslation();
-  const { addTab, updateTab } = useAppStore();
+  const { addTab, updateTab, setActiveProjectId } = useAppStore();
+  const [replayError, setReplayError] = useState("");
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [collapsed, setCollapsed] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -80,31 +85,35 @@ export function HistoryPanel() {
       const detail: HistoryDetail = await window.go.main.App.GetHistoryDetail(entry.id);
       if (!detail) return;
 
-      const tabId = addTab({
-        serviceName: detail.serviceName,
-        methodName: detail.methodName,
-        fullName: `${detail.serviceName}.${detail.methodName}`,
-        methodType: "unary",
-        inputTypeName: "",
-        outputTypeName: "",
-      });
-
+      setReplayError("");
+      const { projectId, method } = await replayMethod(detail);
+      const tabId = addTab(method);
+      setActiveProjectId(projectId);
       updateTab(tabId, {
+        projectId,
+        timeoutSec: detail.timeoutSec || 30,
+        tlsAddress: detail.address,
+        responseSource: {
+          projectId: projectId ?? "", address: detail.address, serviceName: detail.serviceName, methodName: detail.methodName,
+          methodType: method.methodType, body: detail.requestBody, metadata: detail.requestMetadata ?? [],
+          useTls: detail.useTls, certPath: detail.certPath, keyPath: detail.keyPath, caPath: detail.caPath,
+          timeoutSec: detail.timeoutSec || 30,
+        },
         address: detail.address,
         requestBody: detail.requestBody,
         metadata: detail.requestMetadata?.map((m) => ({ ...m, enabled: true })) ?? [],
-        responseBody: detail.responseBody ?? "",
+        responseBody: detail.responseBody || detail.error || "",
         responseMetadata: detail.responseHeaders?.map((m) => ({ ...m, enabled: true })) ?? [],
         responseTrailers: detail.responseTrailers?.map((m) => ({ ...m, enabled: true })) ?? [],
         statusCode: detail.statusCode || null,
-        elapsedMs: detail.elapsedMs || null,
+        elapsedMs: detail.elapsedMs ?? null,
         useTls: detail.useTls ?? false,
         certPath: detail.certPath ?? "",
         keyPath: detail.keyPath ?? "",
         caPath: detail.caPath ?? "",
       });
-    } catch {
-      // ignore
+    } catch (error) {
+      setReplayError(String(error));
     }
   };
 
@@ -233,6 +242,7 @@ export function HistoryPanel() {
           )}
         </div>
       </div>
+      {replayError && <div className="text-xs text-[var(--state-error)] px-3">{replayError}</div>}
       {!collapsed && (
         <div className="flex flex-col" style={{ height: "calc(100% - 2rem)" }}>
           {entries.length > 0 && (

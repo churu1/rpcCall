@@ -1,3 +1,5 @@
+//go:build !bindings
+
 package main
 
 import (
@@ -39,9 +41,9 @@ func main() {
 		Mac: &mac.Options{
 			TitleBar: &mac.TitleBar{
 				TitlebarAppearsTransparent: true,
-				HideTitle:                 true,
-				HideTitleBar:              false,
-				FullSizeContent:           true,
+				HideTitle:                  true,
+				HideTitleBar:               false,
+				FullSizeContent:            true,
 			},
 			WebviewIsTransparent: false,
 			WindowIsTranslucent:  false,

@@ -1,3 +1,6 @@
+import { useEnvStore } from "@/store/env-store";
+import { effectiveAddress } from "@/lib/request-data";
+import { loadProject } from "@/lib/request-runner";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore, type ProtoFile, type ServiceDefinition, type ServiceMethod } from "@/store/app-store";
@@ -204,6 +207,8 @@ export function ServiceTree() {
     useAppStore();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [changes, setChanges] = useState(false);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [showCreateProject, setShowCreateProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [creatingProject, setCreatingProject] = useState(false);
@@ -225,7 +230,7 @@ export function ServiceTree() {
         setLoading(true);
         const projects = (await window.go.main.App.ListProtoProjects()) || [];
         setProtoProjects(projects as any);
-        const initialProjectId = activeProjectId || projects[0]?.id || null;
+        const initialProjectId = projects.some(p => p.id === activeProjectId) ? activeProjectId : projects[0]?.id ?? null;
         setActiveProjectId(initialProjectId);
       } catch {
         // silent
@@ -294,18 +299,47 @@ export function ServiceTree() {
       loadingProjectRef.current = activeProjectId;
       setLoading(true);
       try {
-        const files = await window.go.main.App.LoadSavedProtos(activeProjectId);
-        (files || []).forEach((f: any) => addProtoFile(f));
+        await loadProject(activeProjectId);
         loadedProjectsRef.current.add(activeProjectId);
-        await refreshProtoSources(activeProjectId);
-      } catch {
-        // ignore
+      } catch (error) {
+        setError(String(error));
       } finally {
         loadingProjectRef.current = null;
         setLoading(false);
       }
     })();
   }, [activeProjectId]);
+
+  useEffect(() => {
+    setWarnings([]);
+    setChanges(false);
+    if (!activeProjectId || loading) return;
+    let disposed = false;
+    let pending = false;
+    const check = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const result = await window.go.main.App.CheckProtoChanges(activeProjectId);
+        if (!disposed) {
+          setChanges(result.changed);
+          setWarnings(result.warnings ?? []);
+        }
+      } catch (e) {
+        if (!disposed) setError(String(e));
+      } finally {
+        pending = false;
+      }
+    };
+    void check();
+    const timer = window.setInterval(check, 10000);
+    window.addEventListener("focus", check);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", check);
+    };
+  }, [activeProjectId, loading]);
 
   useEffect(() => {
     const tab = tabs.find((t) => t.id === activeTabId);
@@ -403,11 +437,12 @@ export function ServiceTree() {
       return;
     }
     const tab = tabs.find((t) => t.id === activeTabId);
-    const address = tab?.address || "localhost:50051";
+    const address = effectiveAddress(tab?.address || "localhost:50051", useEnvStore.getState().activeEnv);
+    if (address.includes("{{")) { setError(t("rpc.missingHost")); return; }
     setError(null);
     setLoading(true);
     try {
-      const services = await window.go.main.App.ListServicesViaReflection(address);
+      const services = await window.go.main.App.ListServicesViaReflection(activeProjectId, address);
       if (services && services.length > 0) {
         addProtoFile({
           path: `reflection://${address}`,
@@ -430,11 +465,7 @@ export function ServiceTree() {
     setLoading(true);
     try {
       loadedProjectsRef.current.delete(activeProjectId);
-      const files = await window.go.main.App.LoadSavedProtos(activeProjectId);
-      if (files && files.length > 0) {
-        files.forEach((f: any) => addProtoFile(f));
-      }
-      await refreshProtoSources(activeProjectId);
+      await loadProject(activeProjectId, true);
       loadedProjectsRef.current.add(activeProjectId);
     } catch (e: any) {
       setError(typeof e === "string" ? e : e?.message || String(e));
@@ -614,8 +645,19 @@ export function ServiceTree() {
         )}
       </div>
 
+      {changes && (
+        <button onClick={handleReload} className="shrink-0 text-left px-3 py-2 text-xs bg-[var(--state-info)]/10 text-[var(--state-info)]">
+          <RefreshCw size={12} className="inline mr-1" />{t("rpc.protoChanged")}
+        </button>
+      )}
+      {warnings.length > 0 && (
+        <details className="shrink-0 max-h-24 overflow-y-auto px-3 py-1.5 text-[11px] break-all text-[var(--state-warn)]">
+          <summary className="cursor-pointer">{t("rpc.protoWarning", { count: warnings.length })}</summary>
+          {warnings.map((w, i) => <p key={i} className="select-text">{w}</p>)}
+        </details>
+      )}
       {error && (
-        <div className="px-3 py-1.5 text-[10px] text-[var(--state-error)] bg-[var(--state-error)]/10 border-b">
+        <div className="max-h-24 overflow-auto break-all px-3 py-1.5 text-[10px] text-[var(--state-error)] bg-[var(--state-error)]/10 border-b">
           {error}
         </div>
       )}

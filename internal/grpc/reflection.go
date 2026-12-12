@@ -3,7 +3,10 @@ package grpc
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jhump/protoreflect/desc"
@@ -14,16 +17,17 @@ import (
 )
 
 type ReflectionClient struct {
-	serviceDescriptors map[string]*desc.ServiceDescriptor
+	mu                 sync.RWMutex
+	serviceDescriptors map[string]map[string]*desc.ServiceDescriptor
 }
 
 func NewReflectionClient() *ReflectionClient {
 	return &ReflectionClient{
-		serviceDescriptors: make(map[string]*desc.ServiceDescriptor),
+		serviceDescriptors: make(map[string]map[string]*desc.ServiceDescriptor),
 	}
 }
 
-func (r *ReflectionClient) ListServices(address string) ([]models.ServiceDefinition, error) {
+func (r *ReflectionClient) ListServices(projectID, address string) ([]models.ServiceDefinition, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -44,6 +48,7 @@ func (r *ReflectionClient) ListServices(address string) ([]models.ServiceDefinit
 		return nil, fmt.Errorf("failed to list services: %w", err)
 	}
 
+	resolved := make(map[string]*desc.ServiceDescriptor)
 	var services []models.ServiceDefinition
 	for _, svcName := range serviceNames {
 		if strings.HasPrefix(svcName, "grpc.reflection") {
@@ -55,7 +60,7 @@ func (r *ReflectionClient) ListServices(address string) ([]models.ServiceDefinit
 			continue
 		}
 
-		r.serviceDescriptors[svcName] = svcDesc
+		resolved[svcName] = svcDesc
 
 		sd := models.ServiceDefinition{
 			Name:     svcDesc.GetName(),
@@ -82,17 +87,35 @@ func (r *ReflectionClient) ListServices(address string) ([]models.ServiceDefinit
 		services = append(services, sd)
 	}
 
+	projectID = projectKey(projectID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.serviceDescriptors[projectID] == nil {
+		r.serviceDescriptors[projectID] = make(map[string]*desc.ServiceDescriptor)
+	}
+	maps.Copy(r.serviceDescriptors[projectID], resolved)
 	return services, nil
 }
 
-func (r *ReflectionClient) GetServiceDescriptor(fullName string) *desc.ServiceDescriptor {
-	return r.serviceDescriptors[fullName]
+func (r *ReflectionClient) ClearProject(projectID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.serviceDescriptors, projectKey(projectID))
 }
 
-func (r *ReflectionClient) GetAllServiceDescriptors() []*desc.ServiceDescriptor {
-	var out []*desc.ServiceDescriptor
-	for _, svc := range r.serviceDescriptors {
-		out = append(out, svc)
+func (r *ReflectionClient) GetServiceDescriptor(projectID, fullName string) *desc.ServiceDescriptor {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.serviceDescriptors[projectKey(projectID)][fullName]
+}
+
+func (r *ReflectionClient) GetAllServiceDescriptors(projectID string) []*desc.ServiceDescriptor {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	services := r.serviceDescriptors[projectKey(projectID)]
+	out := make([]*desc.ServiceDescriptor, 0, len(services))
+	for _, key := range slices.Sorted(maps.Keys(services)) {
+		out = append(out, services[key])
 	}
 	return out
 }

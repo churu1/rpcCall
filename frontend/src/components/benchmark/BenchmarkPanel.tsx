@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/store/app-store";
 import { useEnvStore } from "@/store/env-store";
+import { loadProject, prepareRequest } from "@/lib/request-runner";
 import { Play, Square, Download, RotateCcw, History } from "lucide-react";
 import { VariableConfig } from "./VariableConfig";
 import { BenchmarkChart, MetricCards } from "./BenchmarkChart";
@@ -29,7 +30,6 @@ function defaultConfig(): BenchmarkConfig {
 export function BenchmarkPanel() {
   const { t } = useTranslation();
   const { activeTabId, tabs } = useAppStore();
-  const resolveVariables = useEnvStore((s) => s.resolveVariables);
   const tab = tabs.find((t) => t.id === activeTabId);
 
   const [config, setConfig] = useState<BenchmarkConfig>(defaultConfig);
@@ -40,7 +40,10 @@ export function BenchmarkPanel() {
   const [showHistory, setShowHistory] = useState(false);
 
   const chartContainerRef = useRef<HTMLDivElement>(null);
+  const preparing = useRef<AbortController | null>(null);
   const [chartWidth, setChartWidth] = useState(600);
+
+  useEffect(() => () => preparing.current?.abort(), []);
 
   useEffect(() => {
     const el = chartContainerRef.current;
@@ -95,41 +98,42 @@ export function BenchmarkPanel() {
   });
 
   const handleStart_ = useCallback(async () => {
+    if (preparing.current) return;
     if (!tab || !tab.method || !tab.projectId) {
       setError(t("benchmark.selectMethod"));
       return;
     }
 
+    const env = useEnvStore.getState().activeEnv;
+    const task = new AbortController();
+    preparing.current = task;
     setError(null);
     setProgressHistory([]);
     setResult(null);
     setStatus("running");
 
-    const req: GrpcRequest = {
-      projectId: tab.projectId,
-      address: resolveVariables(tab.address),
-      serviceName: tab.method.serviceName,
-      methodName: tab.method.methodName,
-      body: resolveVariables(tab.requestBody),
-      metadata: tab.metadata
-        .filter((m) => m.enabled && m.key)
-        .map((m) => ({ key: m.key, value: resolveVariables(m.value) })),
-      useTls: tab.useTls,
-      certPath: tab.certPath,
-      keyPath: tab.keyPath,
-      caPath: tab.caPath,
-      timeoutSec: tab.timeoutSec,
-    };
-
     try {
+      await loadProject(tab.projectId);
+      if (task.signal.aborted) return;
+      const req = await prepareRequest(tab, env);
+      if (task.signal.aborted) return;
+      preparing.current = null;
       await window.go.main.App.StartBenchmark(req, config);
     } catch (e: unknown) {
+      if (task.signal.aborted) return;
+      preparing.current = null;
       setError(e instanceof Error ? e.message : String(e));
       setStatus("idle");
     }
-  }, [tab, config, resolveVariables]);
+  }, [tab, config, t]);
 
   const handleStop_ = useCallback(async () => {
+    if (preparing.current) {
+      preparing.current.abort();
+      preparing.current = null;
+      setStatus("idle");
+      return;
+    }
     try {
       await window.go.main.App.StopBenchmark();
     } catch {

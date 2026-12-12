@@ -40,30 +40,17 @@ func NewStore() (*Store, error) {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
-	if err := createTables(db); err != nil {
-		// User chose data reset over compatibility migration. If schema is broken
-		// (e.g. missing project_id columns in old DB), drop the DB and recreate.
-		if strings.Contains(strings.ToLower(err.Error()), "no such column: project_id") {
-			_ = db.Close()
-			_ = os.Remove(dbPath)
-			db, err = sql.Open("sqlite", dbPath)
-			if err != nil {
-				return nil, fmt.Errorf("failed to reopen database after reset: %w", err)
-			}
-			if err := createTables(db); err != nil {
-				_ = db.Close()
-				return nil, err
-			}
-		} else {
-			db.Close()
-			return nil, err
-		}
+	// Serialize writes, including history saves from concurrent requests.
+	db.SetMaxOpenConns(1)
+	if err := migrateDatabase(db, dbPath); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to initialize history database: %w", err)
 	}
 
 	return &Store{db: db}, nil
 }
 
-func createTables(db *sql.DB) error {
+func migrateLegacySchema(db *sql.Tx) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS history (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -112,17 +99,7 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS saved_proto_sources (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			project_id TEXT NOT NULL DEFAULT '',
-			source_type TEXT NOT NULL,
-			path TEXT NOT NULL UNIQUE,
-			import_paths TEXT NOT NULL DEFAULT '[]',
-			created_at TEXT NOT NULL,
-			FOREIGN KEY (project_id) REFERENCES proto_projects(id) ON DELETE CASCADE
-		)
-	`)
+	_, err = db.Exec(createProtoSources)
 	if err != nil {
 		return err
 	}
@@ -212,20 +189,7 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS metadata_profiles (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			address TEXT NOT NULL,
-			name TEXT NOT NULL DEFAULT 'Default',
-			metadata_json TEXT NOT NULL DEFAULT '[]',
-			mappings_json TEXT NOT NULL DEFAULT '[]',
-			source_request_json TEXT NOT NULL DEFAULT '{}',
-			enabled INTEGER NOT NULL DEFAULT 1,
-			created_at TEXT NOT NULL,
-			updated_at TEXT NOT NULL,
-			UNIQUE(address, name)
-		)
-	`)
+	_, err = db.Exec(createMetadataProfiles)
 	if err != nil {
 		return err
 	}
@@ -276,64 +240,7 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_decode_history_created_at ON decode_history(created_at DESC)`)
-	if err != nil {
-		return err
-	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_decode_history_service_method ON decode_history(service_name, method_name)`)
-	if err != nil {
-		return err
-	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_decode_history_project_id ON decode_history(project_id)`)
-	if err != nil {
-		return err
-	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_decode_templates_project_id ON decode_templates(project_id)`)
-	if err != nil {
-		return err
-	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_decode_templates_updated_at ON decode_templates(updated_at DESC)`)
-	if err != nil {
-		return err
-	}
-	if err := migrateProtoProjectScope(db); err != nil {
-		return err
-	}
-	if err := migrateHistoryTLSColumns(db); err != nil {
-		return err
-	}
-	if err := migrateMetadataProfilesMulti(db); err != nil {
-		return err
-	}
-	if err := migrateAddressTLSSettings(db); err != nil {
-		return err
-	}
-	if err := migrateDecodeProtoPathColumns(db); err != nil {
-		return err
-	}
-	return migrateDecodeHistoryProjectScope(db)
-}
-
-func migrateDecodeProtoPathColumns(db *sql.DB) error {
-	columns := []struct {
-		table string
-		sql   string
-	}{
-		{"decode_history", `ALTER TABLE decode_history ADD COLUMN proto_path TEXT NOT NULL DEFAULT ''`},
-		{"decode_templates", `ALTER TABLE decode_templates ADD COLUMN proto_path TEXT NOT NULL DEFAULT ''`},
-	}
-	for _, col := range columns {
-		if _, err := db.Exec(col.sql); err != nil {
-			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func migrateAddressTLSSettings(db *sql.DB) error {
-	_, err := db.Exec(`
+	_, err = db.Exec(`
 		CREATE TABLE IF NOT EXISTS address_tls_settings (
 			address TEXT PRIMARY KEY,
 			use_tls INTEGER NOT NULL DEFAULT 0,
@@ -343,155 +250,22 @@ func migrateAddressTLSSettings(db *sql.DB) error {
 			updated_at TEXT NOT NULL
 		)
 	`)
-	return err
-}
-
-func migrateHistoryTLSColumns(db *sql.DB) error {
-	columns := []struct {
-		name string
-		sql  string
-	}{
-		{"use_tls", `ALTER TABLE history ADD COLUMN use_tls INTEGER NOT NULL DEFAULT 0`},
-		{"cert_path", `ALTER TABLE history ADD COLUMN cert_path TEXT NOT NULL DEFAULT ''`},
-		{"key_path", `ALTER TABLE history ADD COLUMN key_path TEXT NOT NULL DEFAULT ''`},
-		{"ca_path", `ALTER TABLE history ADD COLUMN ca_path TEXT NOT NULL DEFAULT ''`},
-	}
-	for _, col := range columns {
-		if _, err := db.Exec(col.sql); err != nil {
-			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func migrateMetadataProfilesMulti(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(metadata_profiles)`)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 
-	hasName := false
-	for rows.Next() {
-		var cid int
-		var name, typ string
-		var notNull int
-		var defaultValue sql.NullString
-		var pk int
-		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &pk); err != nil {
-			return err
-		}
-		if name == "name" {
-			hasName = true
-		}
-	}
-	if hasName {
-		return nil
-	}
-
-	if _, err := db.Exec(`
-		CREATE TABLE IF NOT EXISTS metadata_profiles_new (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			address TEXT NOT NULL,
-			name TEXT NOT NULL DEFAULT 'Default',
-			metadata_json TEXT NOT NULL DEFAULT '[]',
-			mappings_json TEXT NOT NULL DEFAULT '[]',
-			source_request_json TEXT NOT NULL DEFAULT '{}',
-			enabled INTEGER NOT NULL DEFAULT 1,
-			created_at TEXT NOT NULL,
-			updated_at TEXT NOT NULL,
-			UNIQUE(address, name)
-		)
-	`); err != nil {
+	if err := upgradeLegacyTables(db); err != nil {
 		return err
 	}
-	if _, err := db.Exec(`
-		INSERT OR IGNORE INTO metadata_profiles_new
-			(id, address, name, metadata_json, mappings_json, source_request_json, enabled, created_at, updated_at)
-		SELECT id, address, 'Default', metadata_json, mappings_json, source_request_json, enabled, created_at, updated_at
-		FROM metadata_profiles
-	`); err != nil {
-		return err
-	}
-	if _, err := db.Exec(`DROP TABLE metadata_profiles`); err != nil {
-		return err
-	}
-	_, err = db.Exec(`ALTER TABLE metadata_profiles_new RENAME TO metadata_profiles`)
-	return err
-}
-
-func migrateProtoProjectScope(db *sql.DB) error {
-	if _, err := db.Exec(`ALTER TABLE saved_proto_sources ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`); err != nil {
-		if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
-			return err
-		}
-	}
-
-	var needsLegacy int
-	if err := db.QueryRow(`SELECT COUNT(1) FROM saved_proto_sources WHERE project_id = '' OR project_id IS NULL`).Scan(&needsLegacy); err != nil {
-		return err
-	}
-	if needsLegacy > 0 {
-		legacyID := "legacy"
-		if _, err := db.Exec(`
-			INSERT INTO proto_projects (id, name, created_at)
-			VALUES (?, ?, ?)
-			ON CONFLICT(id) DO NOTHING
-		`, legacyID, legacyID, time.Now().Format(time.RFC3339)); err != nil {
-			return err
-		}
-		if _, err := db.Exec(`UPDATE saved_proto_sources SET project_id = ? WHERE project_id = '' OR project_id IS NULL`, legacyID); err != nil {
-			return err
-		}
-	}
-
-	if _, err := db.Exec(`
-		CREATE TABLE IF NOT EXISTS saved_proto_sources_new (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			project_id TEXT NOT NULL,
-			source_type TEXT NOT NULL,
-			path TEXT NOT NULL,
-			import_paths TEXT NOT NULL DEFAULT '[]',
-			created_at TEXT NOT NULL,
-			FOREIGN KEY (project_id) REFERENCES proto_projects(id) ON DELETE CASCADE,
-			UNIQUE(project_id, path)
-		)
-	`); err != nil {
-		return err
-	}
-
-	if _, err := db.Exec(`
-		INSERT OR IGNORE INTO saved_proto_sources_new (id, project_id, source_type, path, import_paths, created_at)
-		SELECT id, project_id, source_type, path, import_paths, created_at FROM saved_proto_sources
-	`); err != nil {
-		return err
-	}
-
-	if _, err := db.Exec(`DROP TABLE saved_proto_sources`); err != nil {
-		return err
-	}
-	if _, err := db.Exec(`ALTER TABLE saved_proto_sources_new RENAME TO saved_proto_sources`); err != nil {
-		return err
-	}
-
-	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_proto_sources_project_id ON saved_proto_sources(project_id)`)
-	return err
-}
-
-func migrateDecodeHistoryProjectScope(db *sql.DB) error {
-	if _, err := db.Exec(`ALTER TABLE decode_history ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`); err != nil {
-		if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
-			return err
-		}
-	}
-	if _, err := db.Exec(`ALTER TABLE decode_history ADD COLUMN project_name TEXT NOT NULL DEFAULT ''`); err != nil {
-		if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
-			return err
-		}
-	}
-	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_decode_history_project_id ON decode_history(project_id)`)
+	// Older releases did not have project_id. Only index it after upgrading both tables.
+	_, err = db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_decode_history_created_at ON decode_history(created_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_decode_history_service_method ON decode_history(service_name, method_name);
+		CREATE INDEX IF NOT EXISTS idx_decode_history_project_id ON decode_history(project_id);
+		CREATE INDEX IF NOT EXISTS idx_decode_templates_project_id ON decode_templates(project_id);
+		CREATE INDEX IF NOT EXISTS idx_decode_templates_updated_at ON decode_templates(updated_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_proto_sources_project_id ON saved_proto_sources(project_id);
+	`)
 	return err
 }
 
@@ -517,8 +291,8 @@ func (s *Store) Save(req models.GrpcRequest, resp models.GrpcResponse) error {
 		INSERT INTO history (timestamp, address, service_name, method_name,
 			request_body, request_metadata, response_body, response_headers,
 			response_trailers, status_code, elapsed_ms, error_msg,
-			use_tls, cert_path, key_path, ca_path)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			use_tls, cert_path, key_path, ca_path, project_id, method_type, timeout_sec)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		time.Now().Format(time.RFC3339),
 		req.Address,
@@ -536,6 +310,9 @@ func (s *Store) Save(req models.GrpcRequest, resp models.GrpcResponse) error {
 		req.CertPath,
 		req.KeyPath,
 		req.CaPath,
+		req.ProjectID,
+		req.MethodType,
+		req.TimeoutSec,
 	)
 	if err != nil {
 		return err
@@ -568,6 +345,9 @@ type HistoryEntry struct {
 
 type HistoryDetail struct {
 	HistoryEntry
+	ProjectID        string                 `json:"projectId"`
+	MethodType       string                 `json:"methodType"`
+	TimeoutSec       int                    `json:"timeoutSec"`
 	RequestBody      string                 `json:"requestBody"`
 	RequestMetadata  []models.MetadataEntry `json:"requestMetadata"`
 	ResponseBody     string                 `json:"responseBody"`
@@ -613,7 +393,7 @@ func (s *Store) GetDetail(id int64) (*HistoryDetail, error) {
 		SELECT id, timestamp, address, service_name, method_name,
 			request_body, request_metadata, response_body, response_headers,
 			response_trailers, status_code, elapsed_ms, error_msg,
-			use_tls, cert_path, key_path, ca_path
+			use_tls, cert_path, key_path, ca_path, project_id, method_type, timeout_sec
 		FROM history WHERE id = ?
 	`, id)
 
@@ -623,7 +403,7 @@ func (s *Store) GetDetail(id int64) (*HistoryDetail, error) {
 	err := row.Scan(&d.ID, &d.Timestamp, &d.Address, &d.ServiceName,
 		&d.MethodName, &d.RequestBody, &reqMeta, &d.ResponseBody,
 		&respHeaders, &respTrailers, &d.StatusCode, &d.ElapsedMs, &d.Error,
-		&useTLS, &d.CertPath, &d.KeyPath, &d.CaPath)
+		&useTLS, &d.CertPath, &d.KeyPath, &d.CaPath, &d.ProjectID, &d.MethodType, &d.TimeoutSec)
 	if err != nil {
 		return nil, err
 	}
@@ -1339,29 +1119,52 @@ func (s *Store) DeleteMetadataProfileByID(id int64) error {
 // --- Environments ---
 
 type Environment struct {
-	ID        int64             `json:"id"`
-	Name      string            `json:"name"`
-	Variables map[string]string `json:"variables"`
-	IsActive  bool              `json:"isActive"`
-	CreatedAt string            `json:"createdAt"`
+	ID           int64             `json:"id"`
+	Name         string            `json:"name"`
+	Variables    map[string]string `json:"variables"`
+	IsActive     bool              `json:"isActive"`
+	CreatedAt    string            `json:"createdAt"`
+	Color        string            `json:"color"`
+	IsProduction bool              `json:"isProduction"`
+}
+
+const environmentColumns = `id, name, variables, is_active, created_at, color, is_production`
+
+func scanEnvironment(row interface{ Scan(...any) error }) (*Environment, error) {
+	var e Environment
+	var varsJSON string
+	if err := row.Scan(&e.ID, &e.Name, &varsJSON, &e.IsActive, &e.CreatedAt, &e.Color, &e.IsProduction); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(varsJSON), &e.Variables); err != nil {
+		return nil, err
+	}
+	return &e, nil
 }
 
 func (s *Store) SaveEnvironment(name string, variables map[string]string) (*Environment, error) {
+	return s.SaveEnvironmentSettings(0, name, variables, "", false)
+}
+
+func (s *Store) SaveEnvironmentSettings(id int64, name string, variables map[string]string, color string, isProduction bool) (*Environment, error) {
+	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, fmt.Errorf("environment name cannot be empty")
 	}
 	varsJSON, _ := json.Marshal(variables)
-	now := time.Now().Format(time.RFC3339)
-	result, err := s.db.Exec(`INSERT INTO environments (name, variables, created_at) VALUES (?, ?, ?)`, name, string(varsJSON), now)
-	if err != nil {
-		return nil, err
+	if id == 0 {
+		return scanEnvironment(s.db.QueryRow(`
+			INSERT INTO environments (name, variables, color, is_production, created_at)
+			VALUES (?, ?, ?, ?, ?) RETURNING `+environmentColumns,
+			name, string(varsJSON), color, isProduction, time.Now().Format(time.RFC3339)))
 	}
-	id, _ := result.LastInsertId()
-	return &Environment{ID: id, Name: name, Variables: variables, IsActive: false, CreatedAt: now}, nil
+	return scanEnvironment(s.db.QueryRow(`
+		UPDATE environments SET name=?, variables=?, color=?, is_production=? WHERE id=? RETURNING `+environmentColumns,
+		name, string(varsJSON), color, isProduction, id))
 }
 
 func (s *Store) ListEnvironments() ([]Environment, error) {
-	rows, err := s.db.Query(`SELECT id, name, variables, is_active, created_at FROM environments ORDER BY created_at ASC`)
+	rows, err := s.db.Query(`SELECT ` + environmentColumns + ` FROM environments ORDER BY created_at, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1369,26 +1172,22 @@ func (s *Store) ListEnvironments() ([]Environment, error) {
 
 	var envs []Environment
 	for rows.Next() {
-		var e Environment
-		var varsJSON string
-		var active int
-		if err := rows.Scan(&e.ID, &e.Name, &varsJSON, &active, &e.CreatedAt); err != nil {
-			continue
+		e, err := scanEnvironment(rows)
+		if err != nil {
+			return nil, err
 		}
-		json.Unmarshal([]byte(varsJSON), &e.Variables)
-		e.IsActive = active == 1
-		envs = append(envs, e)
+		envs = append(envs, *e)
 	}
-	return envs, nil
+	return envs, rows.Err()
 }
 
 func (s *Store) UpdateEnvironment(id int64, name string, variables map[string]string) error {
+	name = strings.TrimSpace(name)
 	if name == "" {
 		return fmt.Errorf("environment name cannot be empty")
 	}
 	varsJSON, _ := json.Marshal(variables)
-	_, err := s.db.Exec(`UPDATE environments SET name = ?, variables = ? WHERE id = ?`, name, string(varsJSON), id)
-	return err
+	return s.db.QueryRow(`UPDATE environments SET name = ?, variables = ? WHERE id = ? RETURNING id`, name, string(varsJSON), id).Scan(&id)
 }
 
 func (s *Store) DeleteEnvironment(id int64) error {
@@ -1397,39 +1196,42 @@ func (s *Store) DeleteEnvironment(id int64) error {
 }
 
 func (s *Store) SetActiveEnvironment(id int64) error {
-	_, err := s.db.Exec("UPDATE environments SET is_active = 0")
+	// A stale selection must not deactivate the previous production guard.
+	result, err := s.db.Exec(`UPDATE environments SET is_active=(id=?1)
+		WHERE ?1<=0 OR EXISTS (SELECT 1 FROM environments WHERE id=?1)`, id)
 	if err != nil {
 		return err
 	}
-	if id > 0 {
-		_, err = s.db.Exec("UPDATE environments SET is_active = 1 WHERE id = ?", id)
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if id > 0 && n == 0 {
+		return sql.ErrNoRows
 	}
-	return err
+	return nil
 }
 
 func (s *Store) GetActiveEnvironment() (*Environment, error) {
-	row := s.db.QueryRow(`SELECT id, name, variables, is_active, created_at FROM environments WHERE is_active = 1`)
-	var e Environment
-	var varsJSON string
-	var active int
-	err := row.Scan(&e.ID, &e.Name, &varsJSON, &active, &e.CreatedAt)
-	if err != nil {
+	e, err := scanEnvironment(s.db.QueryRow(`SELECT ` + environmentColumns + ` FROM environments WHERE is_active=1`))
+	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	json.Unmarshal([]byte(varsJSON), &e.Variables)
-	e.IsActive = true
-	return &e, nil
+	return e, err
 }
 
 // --- Collections ---
 
 type Collection struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	CreatedAt string `json:"createdAt"`
+	RequestCount int    `json:"requestCount"`
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	CreatedAt    string `json:"createdAt"`
 }
 
 type SavedRequest struct {
+	ProjectID    string `json:"projectId"`
+	TimeoutSec   int    `json:"timeoutSec"`
+	TLSAddress   string `json:"tlsAddress"`
+	Assertions   string `json:"assertions"`
 	ID           int64  `json:"id"`
 	CollectionID int64  `json:"collectionId"`
 	Name         string `json:"name"`
@@ -1447,11 +1249,14 @@ type SavedRequest struct {
 }
 
 func (s *Store) SaveCollection(name string) (*Collection, error) {
+	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, fmt.Errorf("collection name cannot be empty")
 	}
 	now := time.Now().Format(time.RFC3339)
-	result, err := s.db.Exec(`INSERT INTO collections (name, created_at) VALUES (?, ?)`, name, now)
+	result, err := s.db.Exec(`
+		INSERT INTO collections (name, created_at, sort_order)
+		SELECT ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM collections`, name, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1460,7 +1265,10 @@ func (s *Store) SaveCollection(name string) (*Collection, error) {
 }
 
 func (s *Store) ListCollections() ([]Collection, error) {
-	rows, err := s.db.Query(`SELECT id, name, created_at FROM collections ORDER BY created_at ASC`)
+	rows, err := s.db.Query(`
+		SELECT c.id, c.name, c.created_at, COUNT(r.id)
+		FROM collections c LEFT JOIN saved_requests r ON c.id = r.collection_id
+		GROUP BY c.id ORDER BY c.sort_order, c.created_at, c.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1469,71 +1277,167 @@ func (s *Store) ListCollections() ([]Collection, error) {
 	var cols []Collection
 	for rows.Next() {
 		var c Collection
-		if err := rows.Scan(&c.ID, &c.Name, &c.CreatedAt); err != nil {
-			continue
+		if err := rows.Scan(&c.ID, &c.Name, &c.CreatedAt, &c.RequestCount); err != nil {
+			return nil, err
 		}
 		cols = append(cols, c)
 	}
-	return cols, nil
+	return cols, rows.Err()
 }
 
 func (s *Store) UpdateCollection(id int64, name string) error {
-	_, err := s.db.Exec("UPDATE collections SET name = ? WHERE id = ?", name, id)
-	return err
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("collection name cannot be empty")
+	}
+	return s.db.QueryRow("UPDATE collections SET name = ? WHERE id = ? RETURNING id", name, id).Scan(&id)
 }
 
 func (s *Store) DeleteCollection(id int64) error {
-	_, err := s.db.Exec("DELETE FROM saved_requests WHERE collection_id = ?", id)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec("DELETE FROM collections WHERE id = ?", id)
-	return err
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM saved_requests WHERE collection_id = ?", id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM collections WHERE id = ?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) SaveRequest(req SavedRequest) (*SavedRequest, error) {
+	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
 		return nil, fmt.Errorf("request name cannot be empty")
 	}
-	now := time.Now().Format(time.RFC3339)
-	useTLS := 0
-	if req.UseTLS {
-		useTLS = 1
+	if req.TimeoutSec <= 0 {
+		req.TimeoutSec = 30
 	}
-	result, err := s.db.Exec(`
-		INSERT INTO saved_requests (collection_id, name, address, service_name, method_name, method_type, request_body, metadata, use_tls, cert_path, key_path, ca_path, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, req.CollectionID, req.Name, req.Address, req.ServiceName, req.MethodName, req.MethodType, req.RequestBody, req.Metadata, useTLS, req.CertPath, req.KeyPath, req.CaPath, now)
-	if err != nil {
+	if req.Assertions == "" {
+		req.Assertions = "[]"
+	}
+	if !json.Valid([]byte(req.Assertions)) {
+		return nil, fmt.Errorf("invalid request assertions")
+	}
+
+	// Check the target collection in the write itself. A stale ID cannot create an
+	// orphan, resurrect a deleted request, or overwrite the original on Save As.
+	args := []any{req.CollectionID, req.Name, req.Address, req.ServiceName, req.MethodName, req.MethodType,
+		req.RequestBody, req.Metadata, req.UseTLS, req.CertPath, req.KeyPath, req.CaPath, req.ProjectID,
+		req.TimeoutSec, req.TLSAddress, req.Assertions}
+	var row *sql.Row
+	if req.ID == 0 {
+		row = s.db.QueryRow(`
+			INSERT INTO saved_requests (collection_id, name, address, service_name, method_name,
+				method_type, request_body, metadata, use_tls, cert_path, key_path, ca_path, project_id,
+				timeout_sec, tls_address, assertions, created_at, sort_order)
+			SELECT ?1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+				(SELECT COALESCE(MAX(sort_order), -1) + 1 FROM saved_requests WHERE collection_id=?1)
+			FROM collections WHERE id=?1 RETURNING id, created_at`, append(args, time.Now().Format(time.RFC3339))...)
+	} else {
+		row = s.db.QueryRow(`
+			UPDATE saved_requests SET collection_id=?1, name=?, address=?, service_name=?, method_name=?,
+				method_type=?, request_body=?, metadata=?, use_tls=?, cert_path=?, key_path=?, ca_path=?,
+				project_id=?, timeout_sec=?, tls_address=?, assertions=?,
+				sort_order=CASE WHEN collection_id=?1 THEN sort_order ELSE
+					(SELECT COALESCE(MAX(sort_order), -1) + 1 FROM saved_requests WHERE collection_id=?1) END
+			WHERE id=? AND EXISTS (SELECT 1 FROM collections WHERE id=?1)
+			RETURNING id, created_at`, append(args, req.ID)...)
+	}
+	if err := row.Scan(&req.ID, &req.CreatedAt); err != nil {
 		return nil, err
 	}
-	id, _ := result.LastInsertId()
-	req.ID = id
-	req.CreatedAt = now
 	return &req, nil
 }
 
+const selectRequests = `
+	SELECT r.id,r.collection_id,r.name,r.address,r.service_name,r.method_name,r.method_type,
+		r.request_body,r.metadata,r.use_tls,r.cert_path,r.key_path,r.ca_path,r.created_at,
+		r.project_id,r.timeout_sec,r.tls_address,r.assertions
+	FROM saved_requests r`
+
 func (s *Store) ListRequests(collectionID int64) ([]SavedRequest, error) {
-	rows, err := s.db.Query(`
-		SELECT id, collection_id, name, address, service_name, method_name, method_type, request_body, metadata, use_tls, cert_path, key_path, ca_path, created_at
-		FROM saved_requests WHERE collection_id = ? ORDER BY created_at ASC
-	`, collectionID)
+	return s.queryRequests(selectRequests+`
+		WHERE r.collection_id=? ORDER BY r.sort_order, r.created_at, r.id`, collectionID)
+}
+
+func (s *Store) SearchRequests(query string) ([]SavedRequest, error) {
+	// Literal matching keeps underscores and percent signs in RPC names meaningful.
+	return s.queryRequests(selectRequests+`
+		JOIN collections c ON c.id=r.collection_id
+		WHERE instr(lower(r.name), lower(?1)) OR instr(lower(c.name), lower(?1))
+			OR instr(lower(r.service_name || '/' || r.method_name), lower(?1))
+		ORDER BY c.sort_order, c.created_at, c.id, r.sort_order, r.created_at, r.id`, strings.TrimSpace(query))
+}
+
+func (s *Store) queryRequests(query string, arg any) ([]SavedRequest, error) {
+	rows, err := s.db.Query(query, arg)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	var reqs []SavedRequest
 	for rows.Next() {
 		var r SavedRequest
-		var useTLS int
-		if err := rows.Scan(&r.ID, &r.CollectionID, &r.Name, &r.Address, &r.ServiceName, &r.MethodName, &r.MethodType, &r.RequestBody, &r.Metadata, &useTLS, &r.CertPath, &r.KeyPath, &r.CaPath, &r.CreatedAt); err != nil {
-			continue
+		if err := rows.Scan(&r.ID, &r.CollectionID, &r.Name, &r.Address, &r.ServiceName, &r.MethodName,
+			&r.MethodType, &r.RequestBody, &r.Metadata, &r.UseTLS, &r.CertPath, &r.KeyPath, &r.CaPath,
+			&r.CreatedAt, &r.ProjectID, &r.TimeoutSec, &r.TLSAddress, &r.Assertions); err != nil {
+			return nil, err
 		}
-		r.UseTLS = useTLS == 1
 		reqs = append(reqs, r)
 	}
-	return reqs, nil
+	return reqs, rows.Err()
+}
+
+func (s *Store) ReorderCollections(ids []int64) error {
+	return s.reorder(ids, "SELECT COUNT(*) FROM collections", "UPDATE collections SET sort_order=? WHERE id=?")
+}
+
+func (s *Store) ReorderRequests(collectionID int64, ids []int64) error {
+	return s.reorder(ids, "SELECT COUNT(*) FROM saved_requests WHERE collection_id=?",
+		"UPDATE saved_requests SET sort_order=? WHERE id=? AND collection_id=?", collectionID)
+}
+
+func (s *Store) reorder(ids []int64, countQuery, updateQuery string, scope ...any) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var count int
+	if err := tx.QueryRow(countQuery, scope...).Scan(&count); err != nil {
+		return err
+	}
+	if count != len(ids) {
+		return fmt.Errorf("list changed, reload before reordering")
+	}
+	stmt, err := tx.Prepare(updateQuery)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	seen := make(map[int64]bool, len(ids))
+	for i, id := range ids {
+		if seen[id] {
+			return fmt.Errorf("duplicate id %d", id)
+		}
+		seen[id] = true
+		result, err := stmt.Exec(append([]any{i, id}, scope...)...)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("unknown id %d in list", id)
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteRequest(id int64) error {

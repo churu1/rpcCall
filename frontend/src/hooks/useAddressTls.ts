@@ -1,106 +1,43 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect } from "react";
+import { useAppStore, type Tab } from "@/store/app-store";
+import { useEnvStore } from "@/store/env-store";
+import { effectiveAddress } from "@/lib/request-data";
 
-export interface AddressTLSSettings {
-  address: string;
-  useTls: boolean;
-  certPath: string;
-  keyPath: string;
-  caPath: string;
-}
+type TLSFields = Pick<Tab, "useTls" | "certPath" | "keyPath" | "caPath">;
 
-export interface AddressTLSFields {
-  useTls: boolean;
-  certPath: string;
-  keyPath: string;
-  caPath: string;
-}
-
-export function useAddressTls(
-  tabId: string | undefined,
-  address: string,
-  tls: AddressTLSFields,
-  updateTab: (id: string, updates: Partial<AddressTLSFields>) => void,
-) {
-  const loadedKeyRef = useRef("");
-  const loadGenerationRef = useRef(0);
-
+// Each certificate selection belongs to a resolved host, never to a template.
+export function useAddressTls(tab: Tab | undefined, address: string) {
+  const id = tab?.id;
+  const loaded = tab?.tlsAddress;
   useEffect(() => {
-    const trimmed = address.trim();
-    if (!tabId || !trimmed) return;
-
-    const loadKey = `${tabId}:${trimmed}`;
-    if (loadedKeyRef.current === loadKey) return;
-
-    const generation = ++loadGenerationRef.current;
-    let cancelled = false;
-
-    const timer = window.setTimeout(() => {
-      (async () => {
-        try {
-          const settings = await window.go.main.App.GetAddressTLSSettings(trimmed);
-          if (cancelled || generation !== loadGenerationRef.current || !settings) return;
-          loadedKeyRef.current = loadKey;
-          updateTab(tabId, {
-            useTls: settings.useTls,
-            certPath: settings.certPath ?? "",
-            keyPath: settings.keyPath ?? "",
-            caPath: settings.caPath ?? "",
-          });
-        } catch {
-          /* ignore load errors */
-        }
-      })();
-    }, 400);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [tabId, address, updateTab]);
-
-  const saveTlsSettings = useCallback(
-    async (updates: Partial<AddressTLSFields> = {}) => {
-      const trimmed = address.trim();
-      if (!trimmed || !tabId) return;
-
-      const payload: AddressTLSSettings = {
-        address: trimmed,
-        useTls: updates.useTls ?? tls.useTls,
-        certPath: updates.certPath ?? tls.certPath,
-        keyPath: updates.keyPath ?? tls.keyPath,
-        caPath: updates.caPath ?? tls.caPath,
-      };
-
+    if (!id || !address || address.includes("{{") || loaded === address) return;
+    let canceled = false;
+    const timer = window.setTimeout(async () => {
       try {
-        await window.go.main.App.SaveAddressTLSSettings(payload);
-        loadedKeyRef.current = `${tabId}:${trimmed}`;
-        loadGenerationRef.current += 1;
-      } catch {
-        /* ignore save errors */
+        const settings = await window.go.main.App.GetAddressTLSSettings(address);
+        const { tabs, updateTab } = useAppStore.getState();
+        const current = tabs.find(t => t.id === id);
+        if (canceled || !settings || !current || current.tlsAddress === address ||
+          effectiveAddress(current.address, useEnvStore.getState().activeEnv) !== address) return;
+        const { useTls, certPath, keyPath, caPath } = settings;
+        updateTab(id, { tlsAddress: address, useTls, certPath, keyPath, caPath });
+      } catch (error) {
+        console.error(error);
       }
-    },
-    [address, tabId, tls.useTls, tls.certPath, tls.keyPath, tls.caPath],
-  );
+    }, 180);
+    return () => { canceled = true; window.clearTimeout(timer); };
+  }, [id, address, loaded]);
 
-  const loadTlsSettingsNow = useCallback(async (addressOverride?: string) => {
-    const trimmed = (addressOverride ?? address).trim();
-    if (!tabId || !trimmed) return;
-
-    const generation = ++loadGenerationRef.current;
-    try {
-      const settings = await window.go.main.App.GetAddressTLSSettings(trimmed);
-      if (generation !== loadGenerationRef.current || !settings) return;
-      loadedKeyRef.current = `${tabId}:${trimmed}`;
-      updateTab(tabId, {
-        useTls: settings.useTls,
-        certPath: settings.certPath ?? "",
-        keyPath: settings.keyPath ?? "",
-        caPath: settings.caPath ?? "",
-      });
-    } catch {
-      /* ignore load errors */
-    }
-  }, [address, tabId, updateTab]);
-
-  return { saveTlsSettings, loadTlsSettingsNow };
+  return async (updates: Partial<TLSFields>) => {
+    if (!id || !address || address.includes("{{")) return;
+    const { tabs, updateTab } = useAppStore.getState();
+    const current = tabs.find(t => t.id === id);
+    if (!current || effectiveAddress(current.address, useEnvStore.getState().activeEnv) !== address) return;
+    const base = current.tlsAddress === address ? current : await window.go.main.App.GetAddressTLSSettings(address);
+    if (!base) return;
+    const { useTls, certPath, keyPath, caPath } = base;
+    const next = { useTls, certPath, keyPath, caPath, ...updates };
+    updateTab(id, { tlsAddress: address, ...next });
+    await window.go.main.App.SaveAddressTLSSettings({ address, ...next });
+  };
 }

@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore, type ChainStepConfig } from "@/store/app-store";
-import { useEnvStore } from "@/store/env-store";
+import { loadProject, newRequestId } from "@/lib/request-runner";
 import { Plus, Trash2, Play, Loader2, ChevronDown, Save, FolderOpen, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SearchableSelect } from "@/components/ui/SearchableSelect";
@@ -14,7 +14,7 @@ import { PrevFieldsPanel } from "./PrevFieldsPanel";
 export function ChainEditor() {
   const { t } = useTranslation();
   const { tabs, activeTabId, updateTab, protoFiles } = useAppStore();
-  const resolveVariables = useEnvStore((s) => s.resolveVariables);
+  const requestId = useRef("");
   const tab = tabs.find((t) => t.id === activeTabId);
 
   const allServices = useMemo(() => {
@@ -146,6 +146,9 @@ export function ChainEditor() {
 
   const runChain = useCallback(async () => {
     if (steps.length === 0 || !activeTabId) return;
+    if (requestId.current) return;
+    const id = newRequestId();
+    requestId.current = id;
     setRunning(true);
     setError(null);
     updateTab(activeTabId, { chainResults: [] });
@@ -165,30 +168,36 @@ export function ChainEditor() {
       document.dispatchEvent(new CustomEvent("rpccall:show-chain-results"));
     };
 
+    const off = window.runtime.EventsOn("chain:step:" + id, stepHandler);
     try {
-      const off = window.runtime.EventsOn("chain:step", stepHandler);
+      if (tab?.metadataJsonError) throw new Error(tab.metadataJsonError);
       const chainSteps: ChainStep[] = steps.map((s) => ({
-        address: resolveVariables(s.address),
+        address: s.address,
+        timeoutSec: tab?.timeoutSec || 30,
+        tlsAddress: tab?.tlsAddress ?? "",
         projectId: s.projectId || tab?.projectId || "",
         serviceName: s.serviceName,
         methodName: s.methodName,
-        body: resolveVariables(s.body),
-        metadata: tab?.metadata?.filter((m) => m.enabled && m.key).map((m) => ({ key: m.key, value: resolveVariables(m.value) })) || [],
+        body: s.body,
+        metadata: tab?.metadata?.filter((m) => m.enabled && m.key).map((m) => ({ key: m.key, value: m.value })) || [],
         useTls: tab?.useTls || false,
         certPath: tab?.certPath || "",
         keyPath: tab?.keyPath || "",
         caPath: tab?.caPath || "",
       }));
-      const result = await window.go.main.App.InvokeChain(chainSteps);
-      off();
+      await Promise.all([...new Set(chainSteps.map(s => s.projectId).filter(Boolean))].map(pid => loadProject(pid)));
+      if (requestId.current !== id) return;
+      const result = await window.go.main.App.InvokeChain(id, chainSteps);
       updateTab(activeTabId, { chainResults: result.steps || [] });
       document.dispatchEvent(new CustomEvent("rpccall:show-chain-results"));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      off();
+      requestId.current = "";
       setRunning(false);
     }
-  }, [steps, tab, activeTabId, updateTab, resolveVariables]);
+  }, [steps, tab, activeTabId, updateTab]);
 
   return (
     <div className="flex flex-col gap-3 p-3 text-xs bg-[var(--surface-1)] h-full overflow-auto">
@@ -411,12 +420,16 @@ export function ChainEditor() {
       </Button>
 
       <Button
-        onClick={runChain}
-        disabled={running || steps.length === 0}
-        variant="primary"
+        onClick={running ? () => {
+          const id = requestId.current;
+          requestId.current = "";
+          void window.go.main.App.CancelRequest(id);
+        } : runChain}
+        disabled={!running && steps.length === 0}
+        variant={running ? "danger" : "primary"}
         className="self-start px-4"
       >
-        {running ? <><Loader2 size={14} className="animate-spin" /> {t("chain.running")}</> : <><Play size={14} /> {t("chain.runChain")}</>}
+        {running ? <><Loader2 size={14} className="animate-spin" /> {t("rpc.stop")}</> : <><Play size={14} /> {t("chain.runChain")}</>}
       </Button>
     </div>
   );

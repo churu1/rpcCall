@@ -21,6 +21,16 @@ import (
 	"rpccall/internal/models"
 )
 
+// BenchmarkConcurrency is the worker limit shown to the user and used by
+// the scheduler. QPS mode derives its minimum pool size from the target rate.
+func BenchmarkConcurrency(cfg models.BenchmarkConfig) int {
+	workers := max(1, cfg.Concurrency)
+	if cfg.Mode == "qps" {
+		workers = max(workers, min(2000, cfg.TargetQPS))
+	}
+	return workers
+}
+
 func (c *Caller) RunBenchmark(
 	ctx context.Context,
 	req models.GrpcRequest,
@@ -33,25 +43,14 @@ func (c *Caller) RunBenchmark(
 		return err
 	}
 
-	if cfg.Concurrency < 1 {
-		cfg.Concurrency = 1
-	}
-
-	if cfg.Mode == "qps" && cfg.TargetQPS > 0 {
-		minWorkers := cfg.TargetQPS
-		if minWorkers > 2000 {
-			minWorkers = 2000
-		}
-		if cfg.Concurrency < minWorkers {
-			cfg.Concurrency = minWorkers
-		}
-	}
-
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cfg.Concurrency = BenchmarkConcurrency(cfg)
 	connPoolSize := cfg.Concurrency
 	if connPoolSize > 50 {
 		connPoolSize = 50
 	}
-	conns, err := createConnPool(req, connPoolSize)
+	conns, err := createConnPool(ctx, req, connPoolSize)
 	if err != nil {
 		return err
 	}
@@ -107,7 +106,7 @@ func (c *Caller) RunBenchmark(
 			if len(outMD) > 0 {
 				callCtx = metadata.NewOutgoingContext(ctx, outMD)
 			}
-			callCtx, cancel := context.WithTimeout(callCtx, 30*time.Second)
+			callCtx, cancel := context.WithTimeout(callCtx, getTimeout(req))
 
 			start := time.Now()
 			_, rpcErr := stub.InvokeRpc(callCtx, methodDesc, reqMsg)
@@ -128,25 +127,6 @@ func (c *Caller) RunBenchmark(
 	}
 
 	benchStart := time.Now()
-
-	var stopOnce sync.Once
-	done := make(chan struct{})
-
-	startWorkers := func(n int, limiter func() bool) {
-		var wg sync.WaitGroup
-		for i := 0; i < n; i++ {
-			wg.Add(1)
-			conn := conns[i%len(conns)]
-			go func() {
-				defer wg.Done()
-				worker(conn, limiter)
-			}()
-		}
-		go func() {
-			wg.Wait()
-			stopOnce.Do(func() { close(done) })
-		}()
-	}
 
 	var limiter func() bool
 
@@ -238,64 +218,49 @@ func (c *Caller) RunBenchmark(
 		}
 	}
 
-	initialConcurrency := cfg.Concurrency
-	if cfg.RampUpEnabled && cfg.RampUpStepAdd > 0 && cfg.RampUpStepSec > 0 {
-		initialConcurrency = cfg.RampUpStepAdd
-		if initialConcurrency > cfg.Concurrency {
-			initialConcurrency = cfg.Concurrency
+	// A ramp adds workers to the same run. No individual wave can finalize
+	// results or close connections while other workers are still in flight.
+	finished := make(chan struct{})
+	active, launched := 0, 0
+	startWorkers := func(n int) {
+		for range n {
+			conn := conns[launched%len(conns)]
+			launched++
+			active++
+			go func() {
+				worker(conn, limiter)
+				finished <- struct{}{}
+			}()
 		}
 	}
-
-	startWorkers(initialConcurrency, limiter)
-
+	var ramp <-chan time.Time
 	if cfg.RampUpEnabled && cfg.RampUpStepAdd > 0 && cfg.RampUpStepSec > 0 {
-		go func() {
-			current := initialConcurrency
-			ticker := time.NewTicker(time.Duration(cfg.RampUpStepSec) * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ticker.C:
-					add := cfg.RampUpStepAdd
-					if current+add > cfg.Concurrency {
-						add = cfg.Concurrency - current
-					}
-					if add <= 0 {
-						return
-					}
-					current += add
-					logger.Info("ramp-up: adding %d workers (total %d)", add, current)
-					startWorkers(add, limiter)
-				case <-ctx.Done():
-					return
-				case <-done:
-					return
-				}
-			}
-		}()
+		ticker := time.NewTicker(time.Duration(cfg.RampUpStepSec) * time.Second)
+		defer ticker.Stop()
+		ramp = ticker.C
+		startWorkers(min(cfg.RampUpStepAdd, cfg.Concurrency))
+	} else {
+		startWorkers(cfg.Concurrency)
 	}
 
-	// Progress reporter
 	progressTicker := time.NewTicker(500 * time.Millisecond)
 	defer progressTicker.Stop()
-
-	go func() {
-		for {
-			select {
-			case <-progressTicker.C:
-				p := buildProgress(benchStart, &totalSent, &totalSuccess, &totalError, &latencies, &latMu, errorCodes, &errCodeMu)
-				onProgress(p)
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
+	for active > 0 {
+		select {
+		case <-finished:
+			active--
+		case <-ramp:
+			if ctx.Err() == nil {
+				startWorkers(min(cfg.RampUpStepAdd, cfg.Concurrency-launched))
+			}
+			if ctx.Err() != nil || launched == cfg.Concurrency {
+				ramp = nil
+			}
+		case <-progressTicker.C:
+			if ctx.Err() == nil {
+				onProgress(buildProgress(benchStart, &totalSent, &totalSuccess, &totalError, &latencies, &latMu, errorCodes, &errCodeMu))
 			}
 		}
-	}()
-
-	select {
-	case <-done:
-	case <-ctx.Done():
 	}
 
 	elapsed := time.Since(benchStart)
@@ -330,10 +295,10 @@ func (c *Caller) RunBenchmark(
 	return nil
 }
 
-func createConnPool(req models.GrpcRequest, size int) ([]*grpc.ClientConn, error) {
+func createConnPool(ctx context.Context, req models.GrpcRequest, size int) ([]*grpc.ClientConn, error) {
 	conns := make([]*grpc.ClientConn, 0, size)
 	for i := 0; i < size; i++ {
-		conn, err := dialWithConfig(req.Address, req)
+		conn, err := dialWithConfig(ctx, req)
 		if err != nil {
 			for _, c := range conns {
 				c.Close()

@@ -1,11 +1,12 @@
+import { resolveText } from "@/lib/request-data";
 import { create } from "zustand";
 
 interface EnvState {
   environments: Environment[];
   activeEnv: Environment | null;
   loadEnvironments: () => Promise<void>;
-  saveEnvironment: (name: string, variables: Record<string, string>) => Promise<void>;
-  updateEnvironment: (id: number, name: string, variables: Record<string, string>) => Promise<void>;
+  saveEnvironment: (name: string, variables: Record<string, string>) => Promise<Environment>;
+  updateEnvironment: (id: number, name: string, variables: Record<string, string>, color?: string, isProduction?: boolean) => Promise<void>;
   deleteEnvironment: (id: number) => Promise<void>;
   setActive: (id: number) => Promise<void>;
   resolveVariables: (text: string) => string;
@@ -22,12 +23,18 @@ export const useEnvStore = create<EnvState>((set, get) => ({
   },
 
   saveEnvironment: async (name, variables) => {
-    await window.go.main.App.SaveEnvironment(name, variables);
+    const created = await window.go.main.App.SaveEnvironmentSettings(0, name, variables, "", false);
     await get().loadEnvironments();
+    return created;
   },
 
-  updateEnvironment: async (id, name, variables) => {
-    await window.go.main.App.UpdateEnvironment(id, name, variables);
+  updateEnvironment: async (id, name, variables, color, isProduction) => {
+    if (color === undefined && isProduction === undefined) {
+      await window.go.main.App.UpdateEnvironment(id, name, variables);
+    } else {
+      const env = get().environments.find(e => e.id === id);
+      await window.go.main.App.SaveEnvironmentSettings(id, name, variables, color ?? env?.color ?? "", isProduction ?? env?.isProduction ?? false);
+    }
     await get().loadEnvironments();
   },
 
@@ -41,13 +48,5 @@ export const useEnvStore = create<EnvState>((set, get) => ({
     await get().loadEnvironments();
   },
 
-  resolveVariables: (text: string) => {
-    const env = get().activeEnv;
-    if (!env || !env.variables) return text;
-    let result = text;
-    for (const [k, v] of Object.entries(env.variables)) {
-      result = result.replaceAll(`{{${k}}}`, v);
-    }
-    return result;
-  },
+  resolveVariables: (text) => resolveText(text, get().activeEnv?.variables),
 }));

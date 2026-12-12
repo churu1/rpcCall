@@ -13,6 +13,11 @@ declare interface AddressTLSSettings {
 }
 
 declare interface GrpcRequest {
+  requestId: string;
+  methodType: string;
+  tlsAddress: string;
+  environmentId?: number;
+  isProduction?: boolean;
   projectId: string;
   address: string;
   serviceName: string;
@@ -117,6 +122,8 @@ declare interface BenchmarkHistoryEntry {
 }
 
 declare interface ChainStep {
+  timeoutSec: number;
+  tlsAddress: string;
   projectId: string;
   address: string;
   serviceName: string;
@@ -157,6 +164,8 @@ declare interface MockRule {
 }
 
 declare interface Environment {
+  color: string;
+  isProduction: boolean;
   id: number;
   name: string;
   variables: Record<string, string>;
@@ -165,12 +174,17 @@ declare interface Environment {
 }
 
 declare interface AppCollection {
+  requestCount: number;
   id: number;
   name: string;
   createdAt: string;
 }
 
 declare interface SavedRequest {
+  projectId: string;
+  timeoutSec: number;
+  tlsAddress?: string;
+  assertions: string;
   id: number;
   collectionId: number;
   name: string;
@@ -347,13 +361,19 @@ interface Window {
       App: {
         OpenProtoFileDialog: (projectId: string) => Promise<any[] | null>;
         OpenProtoDirDialog: (projectId: string) => Promise<any[] | null>;
-        ListServicesViaReflection: (address: string) => Promise<any[]>;
+        ListServicesViaReflection: (projectId: string, address: string) => Promise<any[]>;
         GetMethodTemplate: (projectId: string, serviceName: string, methodName: string) => Promise<string>;
         ValidateRequestBody: (req: GrpcRequest) => Promise<RequestValidationError[] | null>;
-        InvokeUnary: (req: GrpcRequest) => Promise<GrpcResponse>;
-        InvokeClientStream: (req: GrpcRequest) => Promise<GrpcResponse>;
-        InvokeServerStream: (req: GrpcRequest) => Promise<void>;
-        InvokeBidiStream: (req: GrpcRequest) => Promise<void>;
+        PrepareRequest: (req: GrpcRequest) => Promise<GrpcRequest>;
+        InvokeRPC: (req: GrpcRequest) => Promise<GrpcResponse>;
+        CancelRequest: (id: string) => Promise<void>;
+        StorageError: () => Promise<string>;
+        CheckProtoChanges: (projectId: string) => Promise<{changed: boolean; warnings: string[] | null}>;
+        SaveEnvironmentSettings: (id: number, name: string, variables: Record<string, string>, color: string, isProduction: boolean) => Promise<Environment>;
+        SearchRequests: (query: string) => Promise<SavedRequest[]>;
+        ReorderCollections: (ids: number[]) => Promise<void>;
+        ReorderRequests: (collectionId: number, ids: number[]) => Promise<void>;
+        ExportCollectionReport: (content: string, format: "html" | "json") => Promise<string>;
         SelectCertFile: () => Promise<string>;
         SelectDecodeFile: () => Promise<string>;
         GetHistory: (limit: number) => Promise<any[]>;
@@ -414,7 +434,7 @@ interface Window {
         GetAllMessageTypes: (projectId: string) => Promise<string[] | null>;
         ExportWorkspace: () => Promise<string>;
         ImportWorkspace: () => Promise<void>;
-        InvokeChain: (steps: ChainStep[]) => Promise<ChainResult>;
+        InvokeChain: (requestId: string, steps: ChainStep[]) => Promise<ChainResult>;
         SaveChainTemplate: (name: string, stepsJson: string) => Promise<ChainTemplate | null>;
         ListChainTemplates: () => Promise<ChainTemplate[] | null>;
         UpdateChainTemplate: (id: number, name: string, stepsJson: string) => Promise<void>;

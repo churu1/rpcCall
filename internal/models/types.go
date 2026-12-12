@@ -65,17 +65,22 @@ type MetadataSourceRequest struct {
 }
 
 type GrpcRequest struct {
-	ProjectID   string          `json:"projectId"`
-	Address     string          `json:"address"`
-	ServiceName string          `json:"serviceName"`
-	MethodName  string          `json:"methodName"`
-	Body        string          `json:"body"`
-	Metadata    []MetadataEntry `json:"metadata"`
-	UseTLS      bool            `json:"useTls"`
-	CertPath    string          `json:"certPath"`
-	KeyPath     string          `json:"keyPath"`
-	CaPath      string          `json:"caPath"`
-	TimeoutSec  int             `json:"timeoutSec"`
+	RequestID     string          `json:"requestId"`
+	MethodType    MethodType      `json:"methodType"`
+	TLSAddress    string          `json:"tlsAddress"`
+	EnvironmentID int64           `json:"environmentId"`
+	IsProduction  bool            `json:"isProduction"`
+	ProjectID     string          `json:"projectId"`
+	Address       string          `json:"address"`
+	ServiceName   string          `json:"serviceName"`
+	MethodName    string          `json:"methodName"`
+	Body          string          `json:"body"`
+	Metadata      []MetadataEntry `json:"metadata"`
+	UseTLS        bool            `json:"useTls"`
+	CertPath      string          `json:"certPath"`
+	KeyPath       string          `json:"keyPath"`
+	CaPath        string          `json:"caPath"`
+	TimeoutSec    int             `json:"timeoutSec"`
 }
 
 type TimingDetail struct {
@@ -171,6 +176,8 @@ type LatencyBucket struct {
 // --- Chain Request ---
 
 type ChainStep struct {
+	TimeoutSec  int             `json:"timeoutSec"`
+	TLSAddress  string          `json:"tlsAddress"`
 	ProjectID   string          `json:"projectId"`
 	Address     string          `json:"address"`
 	ServiceName string          `json:"serviceName"`

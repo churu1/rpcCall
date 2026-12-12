@@ -19,6 +19,8 @@ interface Props {
 }
 
 export function MetadataProfileDialog({ tab, onClose, onSaved }: Props) {
+  const sourceRequest = tab.responseSource;
+  const address = sourceRequest?.address ?? tab.address;
   const { t } = useTranslation();
   const payload = useMemo(() => parseJsonBody(tab.responseBody), [tab.responseBody]);
   const fields = useMemo(() => (payload ? flattenJsonPaths(payload) : []), [payload]);
@@ -79,36 +81,23 @@ export function MetadataProfileDialog({ tab, onClose, onSaved }: Props) {
       setError(t("metadataProfile.nameRequired"));
       return;
     }
-    if (!payload || metadata.length === 0) {
+    if (!sourceRequest || !payload || metadata.length === 0) {
       setError(t("metadataProfile.noSelection"));
       return;
     }
     try {
       await window.go.main.App.SaveMetadataProfile({
         id: 0,
-        address: tab.address,
+        address,
         name,
         metadata: metadata.map(({ key, value }) => ({ key, value })),
         mappings,
-        sourceRequest: {
-          projectId: tab.projectId ?? "",
-          address: tab.address,
-          serviceName: tab.method?.serviceName ?? "",
-          methodName: tab.method?.methodName ?? "",
-          methodType: tab.method?.methodType ?? "unary",
-          body: tab.requestBody,
-          metadata: tab.metadata.filter((entry) => entry.enabled && entry.key).map(({ key, value }) => ({ key, value })),
-          useTls: tab.useTls,
-          certPath: tab.certPath,
-          keyPath: tab.keyPath,
-          caPath: tab.caPath,
-          timeoutSec: tab.timeoutSec,
-        },
+        sourceRequest,
         enabled: true,
         createdAt: "",
         updatedAt: "",
       });
-      window.dispatchEvent(new CustomEvent("rpccall:metadata-profile-changed", { detail: { address: tab.address } }));
+      window.dispatchEvent(new CustomEvent("rpccall:metadata-profile-changed", { detail: { address } }));
       onSaved?.();
       onClose();
     } catch (e: unknown) {
@@ -136,7 +125,7 @@ export function MetadataProfileDialog({ tab, onClose, onSaved }: Props) {
         <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--line-soft)]">
           <div>
             <div className="text-sm font-semibold">{t("metadataProfile.title")}</div>
-            <div className="text-[11px] text-[var(--text-muted)]">{tab.address}</div>
+            <div className="text-[11px] text-[var(--text-muted)]">{address}</div>
           </div>
           <IconButton onClick={onClose} size="sm"><X size={14} /></IconButton>
         </div>

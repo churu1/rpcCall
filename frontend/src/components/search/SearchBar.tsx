@@ -3,11 +3,18 @@ import { X, ChevronUp, ChevronDown } from "lucide-react";
 import { Input } from "@/components/ui/Input";
 import { IconButton } from "@/components/ui/IconButton";
 
+interface MatchIndex {
+  length: number;
+  get: (index: number) => SearchMatch | undefined;
+}
+
 interface SearchBarProps {
   visible: boolean;
   onClose: () => void;
   text: string;
   onHighlight: (matches: SearchMatch[], currentIndex: number) => void;
+  /** Large documents may index lazily. onHighlight then receives just the selected match. */
+  indexMatches?: (text: string, query: string) => MatchIndex;
   onQueryChange?: (query: string) => void;
   /** For textarea: scroll to match by setting selection */
   onScrollTo?: (match: SearchMatch) => void;
@@ -18,11 +25,18 @@ export interface SearchMatch {
   end: number;
 }
 
-export function SearchBar({ visible, onClose, text, onHighlight, onQueryChange, onScrollTo }: SearchBarProps) {
+export function SearchBar({ visible, onClose, text, onHighlight, onQueryChange, onScrollTo, indexMatches }: SearchBarProps) {
   const [query, setQuery] = useState("");
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [matches, setMatches] = useState<SearchMatch[]>([]);
+  const [matches, setMatches] = useState<SearchMatch[] | MatchIndex>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const highlight = useCallback((items: SearchMatch[] | MatchIndex, index: number, navigate = true) => {
+    const selected = Array.isArray(items) ? items[index] : items.get(index);
+    if (Array.isArray(items)) onHighlight(items, index);
+    else onHighlight(selected ? [selected] : [], selected ? 0 : -1);
+    if (navigate && selected) onScrollTo?.(selected);
+  }, [onHighlight, onScrollTo]);
 
   const search = useCallback(
     (q: string, navigate = false) => {
@@ -34,6 +48,13 @@ export function SearchBar({ visible, onClose, text, onHighlight, onQueryChange, 
         return;
       }
       onQueryChange?.(q);
+      if (indexMatches) {
+        const found = indexMatches(text, q);
+        setMatches(found);
+        setCurrentIndex(0);
+        highlight(found, 0, navigate);
+        return;
+      }
       const lowerText = text.toLowerCase();
       const lowerQuery = q.toLowerCase();
       const found: SearchMatch[] = [];
@@ -47,12 +68,9 @@ export function SearchBar({ visible, onClose, text, onHighlight, onQueryChange, 
       setMatches(found);
       const newIdx = found.length > 0 ? 0 : -1;
       setCurrentIndex(Math.max(newIdx, 0));
-      onHighlight(found, newIdx);
-      if (navigate && found.length > 0 && onScrollTo) {
-        onScrollTo(found[0]);
-      }
+      highlight(found, newIdx, navigate);
     },
-    [text, onHighlight, onQueryChange, onScrollTo]
+    [text, onHighlight, onQueryChange, indexMatches, highlight]
   );
 
   useEffect(() => {
@@ -71,23 +89,21 @@ export function SearchBar({ visible, onClose, text, onHighlight, onQueryChange, 
 
   useEffect(() => {
     search(query);
-  }, [text]);
+  }, [text, indexMatches]);
 
   const goNext = useCallback(() => {
     if (matches.length === 0) return;
     const next = (currentIndex + 1) % matches.length;
     setCurrentIndex(next);
-    onHighlight(matches, next);
-    if (onScrollTo) onScrollTo(matches[next]);
-  }, [matches, currentIndex, onHighlight, onScrollTo]);
+    highlight(matches, next);
+  }, [matches, currentIndex, highlight]);
 
   const goPrev = useCallback(() => {
     if (matches.length === 0) return;
     const prev = (currentIndex - 1 + matches.length) % matches.length;
     setCurrentIndex(prev);
-    onHighlight(matches, prev);
-    if (onScrollTo) onScrollTo(matches[prev]);
-  }, [matches, currentIndex, onHighlight, onScrollTo]);
+    highlight(matches, prev);
+  }, [matches, currentIndex, highlight]);
 
   const navigatedRef = useRef(false);
 
@@ -100,8 +116,7 @@ export function SearchBar({ visible, onClose, text, onHighlight, onQueryChange, 
         e.preventDefault();
         if (!navigatedRef.current && matches.length > 0) {
           navigatedRef.current = true;
-          onHighlight(matches, currentIndex);
-          if (onScrollTo) onScrollTo(matches[currentIndex]);
+          highlight(matches, currentIndex);
         } else if (e.shiftKey) {
           goPrev();
         } else {
@@ -109,7 +124,7 @@ export function SearchBar({ visible, onClose, text, onHighlight, onQueryChange, 
         }
       }
     },
-    [onClose, goNext, goPrev, matches, currentIndex, onHighlight, onScrollTo]
+    [onClose, goNext, goPrev, matches, currentIndex, highlight]
   );
 
   if (!visible) return null;
@@ -135,7 +150,7 @@ export function SearchBar({ visible, onClose, text, onHighlight, onQueryChange, 
         placeholder="Search..."
         className="flex-1 text-xs min-w-0"
       />
-      <span className="text-[10px] text-[var(--text-muted)] shrink-0 w-[48px] text-center tabular-nums">
+      <span className={`text-[10px] text-[var(--text-muted)] shrink-0 text-center tabular-nums ${indexMatches ? "min-w-[48px]" : "w-[48px]"}`}>
         {matches.length > 0 ? `${currentIndex + 1}/${matches.length}` : query ? "0/0" : ""}
       </span>
       <IconButton

@@ -1,350 +1,295 @@
-import { useState, useMemo, useCallback, useEffect, useRef } from "react";
-import { ChevronRight, ChevronDown } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as ContextMenu from "@radix-ui/react-context-menu";
+import * as Dialog from "@radix-ui/react-dialog";
+import { useTranslation } from "react-i18next";
+import { ChevronRight, ChevronDown, ChevronLeft, Copy, Braces, Variable } from "lucide-react";
+import { useEnvStore } from "@/store/env-store";
+import { Input } from "@/components/ui/Input";
+import { Button } from "@/components/ui/Button";
+import { IconButton } from "@/components/ui/IconButton";
+import { fetchDecodedProtobufFields, renderDecodedProtobufJson } from "@/lib/decode-protobuf-fields";
+import {
+  childPath, copyResponseText, fieldText, matchingChild, treeSearchIndex, variableUpdate,
+} from "@/lib/response-tools";
+
+type SearchIndex = ReturnType<typeof treeSearchIndex>;
+type Field = { name?: string; path: string; data: unknown };
 
 interface JsonTreeViewerProps {
   json: string;
+  parsed?: unknown;
   searchQuery?: string;
-  currentMatchIndex?: number;
-  decodedFields?: Record<string, unknown>;
+  currentOffset?: number;
+  index?: SearchIndex;
 }
 
-interface SearchRenderContext {
+interface TreeProps {
   query: string;
-  currentMatchIndex: number;
-  nextIndex: number;
+  current: number;
+  index?: SearchIndex;
+  onSelect: (field: Field) => void;
 }
 
-function appendTreeSearchText(parts: string[], data: unknown, name?: string) {
-  if (name !== undefined) {
-    parts.push(name);
-  }
-  if (data === null) {
-    parts.push("null");
-    return;
-  }
-  if (typeof data === "string" || typeof data === "number" || typeof data === "boolean") {
-    parts.push(String(data));
-    return;
-  }
-  if (Array.isArray(data)) {
-    data.forEach((item, i) => appendTreeSearchText(parts, item, String(i)));
-    return;
-  }
-  if (typeof data === "object" && data !== null) {
-    Object.entries(data as Record<string, unknown>).forEach(([key, value]) => {
-      appendTreeSearchText(parts, value, key);
-    });
-    return;
-  }
-  parts.push(String(data));
-}
-
-export function buildJsonTreeSearchText(json: string) {
-  try {
-    const parsed = JSON.parse(json);
-    const parts: string[] = [];
-    appendTreeSearchText(parts, parsed);
-    return parts.join("\u0000");
-  } catch {
-    return json;
-  }
-}
-
-function containsSearch(data: unknown, name: string | undefined, query: string): boolean {
-  if (!query) return false;
-  const q = query.toLowerCase();
-  if (name !== undefined && name.toLowerCase().includes(q)) return true;
-  if (data === null) return "null".includes(q);
-  if (typeof data === "string" || typeof data === "number" || typeof data === "boolean") {
-    return String(data).toLowerCase().includes(q);
-  }
-  if (Array.isArray(data)) {
-    return data.some((item, i) => containsSearch(item, String(i), query));
-  }
-  if (typeof data === "object" && data !== null) {
-    return Object.entries(data as Record<string, unknown>).some(([key, value]) => containsSearch(value, key, query));
-  }
-  return String(data).toLowerCase().includes(q);
-}
-
-function HighlightSearchText({
-  text,
-  ctx,
-  className,
-}: {
-  text: string;
-  ctx?: SearchRenderContext;
-  className?: string;
-}) {
-  if (!ctx?.query) {
-    return <span className={className}>{text}</span>;
-  }
-
-  const lowerText = text.toLowerCase();
-  const lowerQuery = ctx.query.toLowerCase();
+function Highlight({ text, start, tree }: { text: string; start: number; tree: TreeProps }) {
+  const { query, current } = tree;
+  if (!query) return <>{text}</>;
+  const lower = text.toLowerCase();
+  const needle = query.toLowerCase();
+  const selected = current - start;
   const parts: React.ReactNode[] = [];
-  let pos = 0;
-  let key = 0;
-
-  while (pos < text.length) {
-    const idx = lowerText.indexOf(lowerQuery, pos);
-    if (idx === -1) break;
-    if (idx > pos) {
-      parts.push(<span key={key++}>{text.slice(pos, idx)}</span>);
+  let offset = 0;
+  // Bound markup on long scalar values, keeping the selected result reachable.
+  while (offset < text.length) {
+    let at = lower.indexOf(needle, offset);
+    if (at < 0) break;
+    if (parts.length >= 200) {
+      if (selected < offset || selected >= text.length) break;
+      at = selected;
+    } else if (at < selected && at + query.length > selected) {
+      at = selected;
     }
-
-    const matchIndex = ctx.nextIndex++;
-    const isCurrent = matchIndex === ctx.currentMatchIndex;
+    if (offset < at) parts.push(text.slice(offset, at));
+    const active = at === selected;
     parts.push(
       <mark
-        key={key++}
-        className={
-          isCurrent
-            ? "bg-[var(--state-warn)]/40 text-[var(--text-strong)] rounded-sm px-[1px]"
-            : "bg-[var(--state-warn)]/22 text-[var(--text-normal)] rounded-sm px-[1px]"
-        }
-        {...(isCurrent ? { "data-current-tree-match": "true" } : {})}
-      >
-        {text.slice(idx, idx + ctx.query.length)}
-      </mark>
+        key={at}
+        className={active ? "bg-[var(--state-warn)]/40 text-[var(--text-strong)]" : "bg-[var(--state-warn)]/20 text-[var(--text-normal)]"}
+        data-current-tree-match={active || undefined}
+      >{text.slice(at, at + query.length)}</mark>
     );
-    pos = idx + ctx.query.length;
+    offset = at + query.length;
   }
-
-  if (pos < text.length) {
-    parts.push(<span key={key++}>{text.slice(pos)}</span>);
-  }
-
-  return <span className={className}>{parts}</span>;
+  return <>{parts}{text.slice(offset)}</>;
 }
 
-function JsonNode({
-  data,
-  name,
-  depth,
-  defaultExpanded,
-  searchQuery,
-  searchCtx,
-  decodedFields,
-}: {
-  data: unknown;
-  name?: string;
-  depth: number;
-  defaultExpanded: boolean;
-  searchQuery: string;
-  searchCtx?: SearchRenderContext;
-  decodedFields: Record<string, unknown>;
+const pageSize = 80;
+
+function JsonNode({ field, depth, tree, start = 0 }: {
+  field: Field; depth: number; tree: TreeProps; start?: number;
 }) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  const { t } = useTranslation();
+  const { name, data, path } = field;
+  const [expanded, setExpanded] = useState(depth === 0 && typeof data === "object");
+  const [manual, setManual] = useState({ page: 0, current: -1 });
+  const isArray = Array.isArray(data);
+  const container = typeof data === "object" && data !== null;
+  const starts = container ? tree.index?.children.get(data) : undefined;
+  const selected = matchingChild(starts, tree.current);
+  const open = expanded || selected >= 0;
+  const keys = useMemo(() => container && !isArray && open ? Object.keys(data) : null, [data, container, isArray, open]);
+  const length = isArray ? data.length : keys?.length ?? 0;
+  const pages = Math.ceil(length / pageSize);
+  const page = manual.current === tree.current ? Math.min(manual.page, Math.max(0, pages - 1)) : Math.max(0, Math.floor(selected / pageSize));
+  const navigate = (page: number) => setManual({ page, current: tree.current });
+  const label = name !== undefined && (
+    <span className="text-[var(--text-muted)] break-all"><Highlight text={name} start={start} tree={tree} />:</span>
+  );
+  const row = {
+    "data-response-field": true,
+    onContextMenu: () => tree.onSelect(field),
+    style: { paddingLeft: depth * 16 },
+  };
 
-  const toggle = useCallback(() => setExpanded((p) => !p), []);
-  const hasSearchMatch = useMemo(() => containsSearch(data, name, searchQuery), [data, name, searchQuery]);
-  const isExpanded = searchQuery && hasSearchMatch ? true : expanded;
-  const nameEl = name !== undefined ? (
-    <span className="text-[var(--text-muted)]">
-      <HighlightSearchText text={name} ctx={searchCtx} />:
-    </span>
-  ) : null;
-
-  if (data === null) {
+  if (!container) {
+    const string = typeof data === "string";
+    const text = String(data);
+    const valueStart = start + (name === undefined ? 0 : name.length + 1);
+    const long = text.length > 4096;
+    const active = tree.current >= valueStart && tree.current < valueStart + text.length;
+    // A single base64 field can be larger than the rest of the tree. Keep a
+    // search hit in context without laying out the entire scalar automatically.
+    const shortened = long && !expanded;
+    const from = shortened && active ? Math.max(0, tree.current - valueStart - 120) : 0;
+    const to = shortened ? from + 240 + (active ? tree.query.length : 0) : text.length;
+    const color = string ? "text-[var(--color-syntax-string)]" : data === null ? "text-[var(--state-warn)] italic" :
+      typeof data === "boolean" ? "text-[var(--color-syntax-boolean)]" : "text-[var(--color-syntax-number)]";
     return (
-      <div className="flex items-start gap-1 py-0.5" style={{ paddingLeft: depth * 16 }}>
-        {nameEl}
-        <HighlightSearchText text="null" ctx={searchCtx} className="text-[var(--state-warn)] italic" />
+      <div {...row} className="flex items-start gap-1 py-0.5 hover:bg-[var(--surface-1)] rounded">
+        {label}
+        <span className={"whitespace-pre-wrap break-all " + color}>
+          {string && '"'}{from > 0 && "…"}
+          <Highlight text={text.slice(from, to)} start={valueStart + from} tree={tree} />
+          {to < text.length && "…"}{string && '"'}
+          {long && (
+            <button className="ml-2 text-xs text-[var(--state-info)]" onClick={() => setExpanded(!expanded)}>
+              {t(shortened ? "responseTools.expand" : "responseTools.collapse")}
+            </button>
+          )}
+        </span>
       </div>
     );
   }
 
-  if (typeof data === "string") {
-    const decoded = decodedFields[data];
-    if (decoded !== undefined) {
-      return (
-        <JsonNode
-          data={decoded}
-          name={name}
-          depth={depth}
-          defaultExpanded={true}
-          searchQuery={searchQuery}
-          searchCtx={searchCtx}
-          decodedFields={{}}
-        />
-      );
-    }
-    return (
-      <div className="py-0.5" style={{ paddingLeft: depth * 16 }}>
-        <div className="flex items-start gap-1">
-          {nameEl}
-          <span className="text-[var(--color-syntax-string)]">
-            "<HighlightSearchText text={data} ctx={searchCtx} />"
+  return (
+    <div>
+      <div {...row} className="flex items-center gap-1 py-0.5 rounded hover:bg-[var(--surface-1)]">
+        <button className="flex min-w-0 items-center gap-1 text-left" aria-expanded={open} onClick={() => setExpanded(!expanded)}>
+          {open ? <ChevronDown size={12} className="shrink-0" /> : <ChevronRight size={12} className="shrink-0" />}
+          {label}
+          <span className="text-[var(--text-muted)]">
+            {isArray ? (open ? "[" : "[" + data.length + "]") : (open ? "{" : "{…}")}
           </span>
-        </div>
-      </div>
-    );
-  }
-
-  if (typeof data === "number") {
-    return (
-      <div className="flex items-start gap-1 py-0.5" style={{ paddingLeft: depth * 16 }}>
-        {nameEl}
-        <HighlightSearchText text={String(data)} ctx={searchCtx} className="text-[var(--color-syntax-number)]" />
-      </div>
-    );
-  }
-
-  if (typeof data === "boolean") {
-    return (
-      <div className="flex items-start gap-1 py-0.5" style={{ paddingLeft: depth * 16 }}>
-        {nameEl}
-        <HighlightSearchText text={String(data)} ctx={searchCtx} className="text-[var(--color-syntax-boolean)]" />
-      </div>
-    );
-  }
-
-  if (Array.isArray(data)) {
-    const preview = `Array(${data.length})`;
-    return (
-      <div>
-        <div
-          className="flex items-center gap-1 py-0.5 cursor-pointer hover:bg-[var(--surface-1)] rounded"
-          style={{ paddingLeft: depth * 16 }}
-          onClick={toggle}
-        >
-          {isExpanded ? <ChevronDown size={12} className="shrink-0 text-[var(--text-muted)]" /> : <ChevronRight size={12} className="shrink-0 text-[var(--text-muted)]" />}
-          {nameEl}
-          {!isExpanded && <span className="text-[var(--text-muted)]">[{preview}]</span>}
-          {isExpanded && <span className="text-[var(--text-muted)]">[</span>}
-        </div>
-        {isExpanded && (
-          <>
-            {data.map((item, i) => (
-              <JsonNode
-                key={i}
-                data={item}
-                name={String(i)}
-                depth={depth + 1}
-                defaultExpanded={depth + 1 < 2}
-                searchQuery={searchQuery}
-                searchCtx={searchCtx}
-                decodedFields={decodedFields}
-              />
-            ))}
-            <div style={{ paddingLeft: depth * 16 }} className="text-[var(--text-muted)]">]</div>
-          </>
+        </button>
+        {open && pages > 1 && (
+          <span className="ml-2 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+            <IconButton size="sm" disabled={!page} onClick={() => navigate(page - 1)} title={t("responseTools.previous")}><ChevronLeft size={12} /></IconButton>
+            {page + 1}/{pages}
+            <IconButton size="sm" disabled={page + 1 >= pages} onClick={() => navigate(page + 1)} title={t("responseTools.next")}><ChevronRight size={12} /></IconButton>
+          </span>
         )}
       </div>
-    );
-  }
-
-  if (typeof data === "object") {
-    const keys = Object.keys(data as Record<string, unknown>);
-    const preview = `${keys.length} keys`;
-    return (
-      <div>
-        <div
-          className="flex items-center gap-1 py-0.5 cursor-pointer hover:bg-[var(--surface-1)] rounded"
-          style={{ paddingLeft: depth * 16 }}
-          onClick={toggle}
-        >
-          {isExpanded ? <ChevronDown size={12} className="shrink-0 text-[var(--text-muted)]" /> : <ChevronRight size={12} className="shrink-0 text-[var(--text-muted)]" />}
-          {nameEl}
-          {!isExpanded && <span className="text-[var(--text-muted)]">{`{${preview}}`}</span>}
-          {isExpanded && <span className="text-[var(--text-muted)]">{"{"}</span>}
-        </div>
-        {isExpanded && (
-          <>
-            {keys.map((key) => (
-              <JsonNode
-                key={key}
-                data={(data as Record<string, unknown>)[key]}
-                name={key}
-                depth={depth + 1}
-                defaultExpanded={depth + 1 < 2}
-                searchQuery={searchQuery}
-                searchCtx={searchCtx}
-                decodedFields={decodedFields}
-              />
-            ))}
-            <div style={{ paddingLeft: depth * 16 }} className="text-[var(--text-muted)]">{"}"}</div>
-          </>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex items-start gap-1 py-0.5" style={{ paddingLeft: depth * 16 }}>
-      {nameEl}
-      <HighlightSearchText text={String(data)} ctx={searchCtx} />
+      {open && (
+        <>
+          {Array.from({ length: Math.min(pageSize, length - page * pageSize) }, (_, i) => {
+            const pos = page * pageSize + i;
+            const key = keys ? keys[pos] : pos;
+            const child = { name: String(key), data: (data as Record<string, unknown>)[key], path: childPath(path, key) };
+            return <JsonNode key={key} field={child} depth={depth + 1} tree={tree} start={starts?.[pos]} />;
+          })}
+          <div style={{ paddingLeft: depth * 16 }} className="text-[var(--text-muted)]">{isArray ? "]" : "}"}</div>
+        </>
+      )}
     </div>
   );
 }
 
-export function JsonTreeViewer({
-  json,
-  searchQuery = "",
-  currentMatchIndex = -1,
-  decodedFields,
-}: JsonTreeViewerProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [localDecodedFields, setLocalDecodedFields] = useState<Record<string, unknown>>({});
-  const resolvedDecodedFields = decodedFields ?? localDecodedFields;
-  const parsed = useMemo(() => {
+function VariableDialog({ field, env, onClose }: { field: Field; env: Environment; onClose: (saved: boolean) => void }) {
+  const { t } = useTranslation();
+  const [name, setName] = useState(field.name ?? "value");
+  const [confirm, setConfirm] = useState<Extract<ReturnType<typeof variableUpdate>, { state: "overwrite" }>>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function save() {
+    if (busy) return;
+    const { activeEnv, updateEnvironment } = useEnvStore.getState();
+    setError("");
     try {
-      return JSON.parse(json);
-    } catch {
-      return null;
+      const next = variableUpdate(activeEnv, env.id, name, fieldText(field.data), confirm);
+      if (next.state === "overwrite") return setConfirm(next);
+      if (next.state !== "ready") return setError(t("responseTools." + next.state));
+      if (!activeEnv) return;
+      setBusy(true);
+      await updateEnvironment(activeEnv.id, activeEnv.name, next.variables, activeEnv.color, activeEnv.isProduction);
+      onClose(true);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
     }
-  }, [json]);
-
-  useEffect(() => {
-    if (decodedFields !== undefined) return;
-    let cancelled = false;
-    setLocalDecodedFields({});
-    if (!json.trim()) return;
-    window.go.main.App.DecodeJSONProtobufFields(json)
-      .then((res) => {
-        if (cancelled || !res) return;
-        try {
-          setLocalDecodedFields(JSON.parse(res) as Record<string, unknown>);
-        } catch {
-          // Keep the tree in its original form if decoding metadata is malformed.
-        }
-      })
-      .catch(() => {
-        // Keep the tree in its original form if the backend is unavailable.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [json, decodedFields]);
-
-  const normalizedSearchQuery = searchQuery.trim();
-  const searchCtx: SearchRenderContext | undefined = normalizedSearchQuery
-    ? { query: normalizedSearchQuery, currentMatchIndex, nextIndex: 0 }
-    : undefined;
-
-  useEffect(() => {
-    if (!normalizedSearchQuery || currentMatchIndex < 0) return;
-    requestAnimationFrame(() => {
-      const el = containerRef.current?.querySelector("[data-current-tree-match]");
-      el?.scrollIntoView({ block: "center", behavior: "smooth" });
-    });
-  }, [currentMatchIndex, normalizedSearchQuery]);
-
-  if (parsed === null) {
-    return <pre className="text-[var(--rpccall-json-font-size)] text-[var(--text-normal)] p-3 font-mono leading-relaxed whitespace-pre-wrap">{json}</pre>;
   }
 
   return (
-    <div ref={containerRef} className="text-[var(--rpccall-json-font-size)] text-[var(--text-normal)] font-mono p-2 select-text">
-      <JsonNode
-        data={parsed}
-        depth={0}
-        defaultExpanded={true}
-        searchQuery={normalizedSearchQuery}
-        searchCtx={searchCtx}
-        decodedFields={resolvedDecodedFields}
-      />
-    </div>
+    <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose(false); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/30" />
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[360px] max-w-[90vw] -translate-x-1/2 -translate-y-1/2 rounded-xl border bg-[var(--surface-0)] p-4 shadow-xl text-xs">
+          <Dialog.Title className="font-medium text-sm">{t("responseTools.toVariable")}</Dialog.Title>
+          <Dialog.Description className="my-2 truncate text-[var(--text-muted)]">{t("responseTools.target", { name: env.name })} · {field.path}</Dialog.Description>
+          <form onSubmit={e => { e.preventDefault(); void save(); }}>
+            <Input autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+              aria-label={t("responseTools.variable")} placeholder={t("responseTools.variable")} disabled={busy}
+              value={name} onChange={e => { setName(e.target.value); setConfirm(undefined); setError(""); }} />
+            {confirm && <div className="mt-2 break-all text-[var(--state-warn)]">{t("responseTools.overwrite", { key: confirm.key })}</div>}
+            {error && <div role="alert" className="mt-2 text-[var(--state-error)]">{error}</div>}
+            <div className="mt-4 flex justify-end gap-2">
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => onClose(false)}>{t("common.cancel")}</Button>
+              <Button type="submit" variant={confirm ? "danger" : "primary"} disabled={busy || !name.trim()}>
+                {t(confirm ? "responseTools.confirm" : "common.save")}
+              </Button>
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
+
+const menuItem = "flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 outline-none data-[highlighted]:bg-[var(--surface-2)]";
+
+export const JsonTreeViewer = memo(function JsonTreeViewer({
+  json, parsed, searchQuery = "", currentOffset = -1, index,
+}: JsonTreeViewerProps) {
+  const { t } = useTranslation();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [decoded, setDecoded] = useState<{ source: string; text: string }>();
+  const [field, setField] = useState<Field>();
+  const [target, setTarget] = useState<Environment>();
+  const [notice, setNotice] = useState("");
+  const onSelect = useCallback((item: Field) => setField(item), []);
+
+  // Standalone decode panels do not supply a parsed model. The response panel
+  // owns its original/decoded switch and shares one model with its search index.
+  useEffect(() => {
+    if (parsed !== undefined) return;
+    let cancelled = false;
+    fetchDecodedProtobufFields(json).then(fields => {
+      if (!cancelled) setDecoded({ source: json, text: renderDecodedProtobufJson(json, fields) });
+    }).catch(() => { });
+    return () => { cancelled = true; };
+  }, [json, parsed]);
+
+  const data = useMemo(() => {
+    if (parsed !== undefined) return parsed;
+    try { return JSON.parse(decoded?.source === json ? decoded.text : json); } catch { return undefined; }
+  }, [json, parsed, decoded]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 2600);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    if (!searchQuery || currentOffset < 0) return;
+    const frame = requestAnimationFrame(() => {
+      containerRef.current?.querySelector("[data-current-tree-match]")?.scrollIntoView({ block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [currentOffset, searchQuery, data]);
+
+  async function copy(selected: Field, path: boolean) {
+    try {
+      await copyResponseText(path ? selected.path : fieldText(selected.data));
+      setNotice(t("responseTools.copied"));
+    } catch {
+      setNotice(t("responseTools.copyFailed"));
+    }
+  }
+
+  function saveVariable() {
+    const env = useEnvStore.getState().activeEnv;
+    if (!env) return setNotice(t("responseTools.noEnvironment"));
+    setTarget(env);
+  }
+
+  if (data === undefined) {
+    return <pre className="p-3 whitespace-pre-wrap text-[var(--rpccall-json-font-size)]">{json}</pre>;
+  }
+  return (
+    <>
+      {notice && <div role="status" className="sticky top-0 z-10 bg-[var(--surface-1)] px-3 py-1 text-xs">{notice}</div>}
+      <ContextMenu.Root modal={false}>
+        <ContextMenu.Trigger asChild>
+          <div ref={containerRef} onContextMenu={event => {
+            if (!(event.target as Element).closest("[data-response-field]")) event.preventDefault();
+          }} className="text-[var(--rpccall-json-font-size)] text-[var(--text-normal)] font-mono p-2 select-text">
+            <JsonNode field={{ data, path: "$" }} depth={0} tree={{ query: searchQuery, current: currentOffset, index, onSelect }} />
+          </div>
+        </ContextMenu.Trigger>
+        {field && <ContextMenu.Portal>
+          <ContextMenu.Content className="z-50 min-w-[174px] rounded-lg border bg-[var(--surface-0)] p-1 text-xs shadow-xl">
+            <ContextMenu.Label className="max-w-[260px] truncate px-2 py-1 text-[11px] text-[var(--text-muted)]">{field.path}</ContextMenu.Label>
+            <ContextMenu.Item className={menuItem} onSelect={() => void copy(field, true)}><Braces size={13} />{t("responseTools.path")}</ContextMenu.Item>
+            <ContextMenu.Item className={menuItem} onSelect={() => void copy(field, false)}><Copy size={13} />{t("responseTools.value")}</ContextMenu.Item>
+            <ContextMenu.Item className={menuItem} onSelect={saveVariable}><Variable size={13} />{t("responseTools.toVariable")}</ContextMenu.Item>
+          </ContextMenu.Content>
+        </ContextMenu.Portal>}
+      </ContextMenu.Root>
+      {target && field && <VariableDialog field={field} env={target} onClose={saved => {
+        setTarget(undefined);
+        if (saved) setNotice(t("responseTools.saved"));
+      }} />}
+    </>
+  );
+});

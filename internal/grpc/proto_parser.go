@@ -2,14 +2,15 @@ package grpc
 
 import (
 	"fmt"
-	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/jhump/protoreflect/desc"
-	"github.com/jhump/protoreflect/desc/protoparse"
 	"rpccall/internal/logger"
 	"rpccall/internal/models"
 )
@@ -17,32 +18,49 @@ import (
 const defaultProjectID = "legacy"
 
 type ProtoParser struct {
-	fileDescriptors map[string]map[string][]*desc.FileDescriptor // projectId -> filePath -> descriptors
-}
-
-type parseContext struct {
-	projectID        string
-	filePaths        []string
-	relNames         []string
-	finalImportPaths []string
-	parser           protoparse.Parser
+	mu              sync.RWMutex
+	fileDescriptors map[string]map[string]*desc.FileDescriptor // project ID -> file path -> descriptor
+	warnings        map[string][]string
 }
 
 func NewProtoParser() *ProtoParser {
 	return &ProtoParser{
-		fileDescriptors: make(map[string]map[string][]*desc.FileDescriptor),
+		fileDescriptors: make(map[string]map[string]*desc.FileDescriptor),
+		warnings:        make(map[string][]string),
 	}
 }
 
-func (p *ProtoParser) ensureProject(projectID string) string {
-	projectID = strings.TrimSpace(projectID)
-	if projectID == "" {
-		return defaultProjectID
+func projectKey(projectID string) string {
+	if id := strings.TrimSpace(projectID); id != "" {
+		return id
 	}
-	if _, ok := p.fileDescriptors[projectID]; !ok {
-		p.fileDescriptors[projectID] = make(map[string][]*desc.FileDescriptor)
-	}
-	return projectID
+	return defaultProjectID
+}
+
+func (p *ProtoParser) projectIDs() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return slices.Sorted(maps.Keys(p.fileDescriptors))
+}
+
+func (p *ProtoParser) Warnings(projectID string) []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return slices.Clone(p.warnings[projectKey(projectID)])
+}
+
+// ReplaceProject publishes a staged reload in one operation. In-flight calls
+// keep their immutable descriptors, even when the new source removed files.
+func (p *ProtoParser) ReplaceProject(projectID string, source *ProtoParser) {
+	projectID = projectKey(projectID)
+	source.mu.RLock()
+	files := maps.Clone(source.fileDescriptors[projectID])
+	warnings := slices.Clone(source.warnings[projectID])
+	source.mu.RUnlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fileDescriptors[projectID] = files
+	p.warnings[projectID] = warnings
 }
 
 func (p *ProtoParser) ParseFiles(filePaths []string, importPaths []string) ([]models.ProtoFile, error) {
@@ -54,198 +72,69 @@ func (p *ProtoParser) ParseDirectory(dir string) ([]models.ProtoFile, error) {
 }
 
 func (p *ProtoParser) ParseFilesWithProject(projectID string, filePaths []string, importPaths []string) ([]models.ProtoFile, error) {
-	projectID = p.ensureProject(projectID)
+	return p.parseFiles(projectKey(projectID), filePaths, importPaths, false)
+}
+
+func (p *ProtoParser) parseFiles(projectID string, filePaths, importPaths []string, allowPartial bool) ([]models.ProtoFile, error) {
 	if len(filePaths) == 0 {
 		return nil, fmt.Errorf("no proto files specified")
 	}
-
-	ctx, err := p.buildParseContext(projectID, filePaths, importPaths)
+	src, err := newProtoSources(filePaths, importPaths)
 	if err != nil {
 		return nil, err
 	}
-	return p.parseWithContext(projectID, ctx.filePaths, ctx.relNames, ctx.parser)
-}
-
-func (p *ProtoParser) buildParseContext(projectID string, filePaths []string, importPaths []string) (*parseContext, error) {
-	if len(filePaths) == 0 {
-		return nil, fmt.Errorf("no proto files specified")
-	}
-
-	importSet := make(map[string]bool)
-	addPath := func(path string) {
-		abs, _ := filepath.Abs(path)
-		importSet[abs] = true
-	}
-
-	var primaryDirs []string
-	for _, ip := range importPaths {
-		abs, _ := filepath.Abs(ip)
-		primaryDirs = append(primaryDirs, abs)
-		addPath(ip)
-	}
-	for _, fp := range filePaths {
-		addPath(filepath.Dir(fp))
-	}
-
-	for _, dir := range primaryDirs {
-		parent := filepath.Dir(dir)
-		entries, err := os.ReadDir(parent)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-				addPath(filepath.Join(parent, e.Name()))
-			}
-		}
-	}
-
-	var finalImportPaths []string
-	for pth := range importSet {
-		finalImportPaths = append(finalImportPaths, pth)
-	}
-	sort.Slice(finalImportPaths, func(i, j int) bool {
-		return strings.Count(finalImportPaths[i], string(filepath.Separator)) >
-			strings.Count(finalImportPaths[j], string(filepath.Separator))
-	})
-
-	logger.Info("project=%s import paths: %v", projectID, finalImportPaths)
-	fileIndex := buildFileIndex(finalImportPaths)
-	logger.Info("project=%s indexed %d proto files for import resolution", projectID, len(fileIndex))
-
-	relNames := make([]string, len(filePaths))
-	for i, fp := range filePaths {
-		absPath, _ := filepath.Abs(fp)
-		found := false
-		for _, ip := range finalImportPaths {
-			rel, err := filepath.Rel(ip, absPath)
-			if err == nil && !strings.HasPrefix(rel, "..") {
-				relNames[i] = rel
-				found = true
-				break
-			}
-		}
-		if !found {
-			relNames[i] = filepath.Base(fp)
-		}
-	}
-
-	// Deduplicate by parser input name. Monorepos may contain multiple copies of
-	// the same logical proto path (e.g. google/api/http.proto), which causes
-	// duplicate symbol errors in batch parsing.
-	seenRel := make(map[string]struct{}, len(relNames))
-	filteredRel := make([]string, 0, len(relNames))
-	filteredFiles := make([]string, 0, len(filePaths))
-	dupeCount := 0
-	for i, rel := range relNames {
-		if _, exists := seenRel[rel]; exists {
-			dupeCount++
-			continue
-		}
-		seenRel[rel] = struct{}{}
-		filteredRel = append(filteredRel, rel)
-		filteredFiles = append(filteredFiles, filePaths[i])
-	}
-	if dupeCount > 0 {
-		logger.Info("project=%s skipped %d duplicate proto entries by rel path", projectID, dupeCount)
-		relNames = filteredRel
-		filePaths = filteredFiles
-	}
-
-	parser := protoparse.Parser{
-		ImportPaths:           finalImportPaths,
-		IncludeSourceCodeInfo: true,
-		Accessor: func(filename string) (io.ReadCloser, error) {
-			if strings.Contains(filename, "google/protobuf/") {
-				return nil, os.ErrNotExist
-			}
-			if filepath.IsAbs(filename) {
-				if f, err := os.Open(filename); err == nil {
-					return f, nil
-				}
-				filename = filepath.Base(filename)
-			}
-			for _, ip := range finalImportPaths {
-				full := filepath.Join(ip, filename)
-				if f, err := os.Open(full); err == nil {
-					return f, nil
-				}
-			}
-			base := filepath.Base(filename)
-			if fullPath, ok := fileIndex[base]; ok {
-				logger.Info("project=%s resolved import %q via index -> %s", projectID, filename, fullPath)
-				return os.Open(fullPath)
-			}
-			for _, fullPath := range fileIndex {
-				if strings.HasSuffix(fullPath, string(filepath.Separator)+filename) {
-					logger.Info("project=%s resolved import %q via suffix match -> %s", projectID, filename, fullPath)
-					return os.Open(fullPath)
-				}
-			}
-			return nil, fmt.Errorf("file not found: %s", filename)
-		},
-	}
-
-	return &parseContext{
-		projectID:        projectID,
-		filePaths:        filePaths,
-		relNames:         relNames,
-		finalImportPaths: finalImportPaths,
-		parser:           parser,
-	}, nil
-}
-
-func (p *ProtoParser) parseWithContext(projectID string, filePaths []string, relNames []string, parser protoparse.Parser) ([]models.ProtoFile, error) {
-	fds, err := parser.ParseFiles(relNames...)
+	parser := src.parser()
+	fds, err := parser.ParseFiles(src.names...)
 	if err != nil {
-		return nil, fmt.Errorf("proto parse error: %w", err)
+		if !allowPartial {
+			return nil, fmt.Errorf("proto parse error: %w", err)
+		}
+		logger.Info("project=%s batch parse failed (%v), retrying individual files", projectID, err)
+		fds = make([]*desc.FileDescriptor, len(src.names))
+		for i, name := range src.names {
+			one, parseErr := parser.ParseFiles(name)
+			if parseErr != nil {
+				src.warn(fmt.Sprintf("%s: %v", src.paths[i], parseErr))
+				continue
+			}
+			fds[i] = one[0]
+		}
 	}
 
 	var result []models.ProtoFile
 	for i, fd := range fds {
-		protoFile := models.ProtoFile{
-			Path:      filePaths[i],
-			ProjectID: projectID,
-			Services:  extractServices(fd),
+		if fd != nil {
+			result = append(result, models.ProtoFile{
+				Path: src.paths[i], ProjectID: projectID, Services: extractServices(fd),
+			})
 		}
-		p.fileDescriptors[projectID][filePaths[i]] = []*desc.FileDescriptor{fd}
-		result = append(result, protoFile)
 	}
-
+	if len(result) == 0 {
+		return nil, fmt.Errorf("all %d proto files failed to parse: %w", len(filePaths), err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fileDescriptors[projectID] == nil {
+		p.fileDescriptors[projectID] = make(map[string]*desc.FileDescriptor)
+	}
+	for i, fd := range fds {
+		if fd != nil {
+			p.fileDescriptors[projectID][src.paths[i]] = fd
+		}
+	}
+	if len(src.warnings) > 0 {
+		warnings := append(p.warnings[projectID], src.warnings...)
+		sort.Strings(warnings)
+		p.warnings[projectID] = slices.Compact(warnings)
+	}
 	return result, nil
 }
 
-func buildFileIndex(dirs []string) map[string]string {
-	index := make(map[string]string)
-	visited := make(map[string]bool)
-	for _, dir := range dirs {
-		filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return nil
-			}
-			absPath, _ := filepath.Abs(path)
-			if visited[absPath] {
-				return nil
-			}
-			visited[absPath] = true
-			if !info.IsDir() && filepath.Ext(path) == ".proto" {
-				base := filepath.Base(path)
-				if _, exists := index[base]; !exists {
-					index[base] = absPath
-				}
-			}
-			return nil
-		})
-	}
-	return index
-}
-
 func (p *ProtoParser) ParseDirectoryWithProject(projectID, dir string) ([]models.ProtoFile, error) {
-	projectID = p.ensureProject(projectID)
 	var protoFiles []string
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+	err := filepath.WalkDir(dir, func(path string, info os.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		if !info.IsDir() && filepath.Ext(path) == ".proto" {
 			protoFiles = append(protoFiles, path)
@@ -258,40 +147,7 @@ func (p *ProtoParser) ParseDirectoryWithProject(projectID, dir string) ([]models
 	if len(protoFiles) == 0 {
 		return nil, fmt.Errorf("no .proto files found in %s", dir)
 	}
-
-	ctx, ctxErr := p.buildParseContext(projectID, protoFiles, []string{dir})
-	if ctxErr != nil {
-		return nil, ctxErr
-	}
-
-	result, err := p.parseWithContext(projectID, ctx.filePaths, ctx.relNames, ctx.parser)
-	if err == nil {
-		return result, nil
-	}
-	logger.Info("project=%s batch parse failed (%v), falling back to individual file parsing", projectID, err)
-
-	var allResults []models.ProtoFile
-	skipped := 0
-	for i, fp := range ctx.filePaths {
-		fds, parseErr := ctx.parser.ParseFiles(ctx.relNames[i])
-		if parseErr != nil {
-			skipped++
-			continue
-		}
-		for _, fd := range fds {
-			p.fileDescriptors[projectID][fp] = []*desc.FileDescriptor{fd}
-			allResults = append(allResults, models.ProtoFile{
-				Path:      fp,
-				ProjectID: projectID,
-				Services:  extractServices(fd),
-			})
-		}
-	}
-	if len(allResults) == 0 {
-		return nil, fmt.Errorf("all %d proto files failed to parse; last error: %w", len(protoFiles), err)
-	}
-	logger.Info("project=%s parsed %d/%d files (%d skipped)", projectID, len(allResults), len(protoFiles), skipped)
-	return allResults, nil
+	return p.parseFiles(projectKey(projectID), protoFiles, []string{dir}, true)
 }
 
 func (p *ProtoParser) GetFileDescriptors(path string) []*desc.FileDescriptor {
@@ -299,8 +155,12 @@ func (p *ProtoParser) GetFileDescriptors(path string) []*desc.FileDescriptor {
 }
 
 func (p *ProtoParser) GetFileDescriptorsByProject(projectID, path string) []*desc.FileDescriptor {
-	projectID = p.ensureProject(projectID)
-	return p.fileDescriptors[projectID][path]
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if fd := p.fileDescriptors[projectKey(projectID)][path]; fd != nil {
+		return []*desc.FileDescriptor{fd}
+	}
+	return nil
 }
 
 func (p *ProtoParser) GetAllFileDescriptors() []*desc.FileDescriptor {
@@ -322,21 +182,12 @@ type FileDescriptorRef struct {
 }
 
 func (p *ProtoParser) ListFileDescriptorRefs(projectID string) []FileDescriptorRef {
-	projectID = p.ensureProject(projectID)
-	byPath := p.fileDescriptors[projectID]
-	paths := make([]string, 0, len(byPath))
-	for path := range byPath {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
-
-	refs := make([]FileDescriptorRef, 0, len(paths))
-	for _, path := range paths {
-		fds := byPath[path]
-		if len(fds) == 0 {
-			continue
-		}
-		refs = append(refs, FileDescriptorRef{Path: path, FD: fds[0]})
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	byPath := p.fileDescriptors[projectKey(projectID)]
+	refs := make([]FileDescriptorRef, 0, len(byPath))
+	for _, path := range slices.Sorted(maps.Keys(byPath)) {
+		refs = append(refs, FileDescriptorRef{Path: path, FD: byPath[path]})
 	}
 	return refs
 }
@@ -471,7 +322,10 @@ func (p *ProtoParser) ClearProject(projectID string) {
 	if projectID == "" {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	delete(p.fileDescriptors, projectID)
+	delete(p.warnings, projectID)
 }
 
 func extractServices(fd *desc.FileDescriptor) []models.ServiceDefinition {

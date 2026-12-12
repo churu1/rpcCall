@@ -39,26 +39,54 @@ func (c *Caller) ValidateRequestJSON(req models.GrpcRequest) []models.RequestVal
 	}
 
 	source := newJSONSourceLocator(req.Body)
-	var errs []models.RequestValidationError
-	validateMessageJSON(doc, methodDesc.GetInputType(), nil, source, &errs)
-	if len(errs) > 0 {
-		return errs
-	}
-
 	codec := c.dynamicCodec(req.ProjectID, methodDesc)
-	msg := codec.newMessage(methodDesc.GetInputType())
-	if err := codec.unmarshal(msg, []byte(req.Body)); err != nil {
-		line, col := source.lineColumn(0)
-		return []models.RequestValidationError{{
-			Line:     line,
-			Column:   col,
-			Expected: methodDesc.GetInputType().GetFullyQualifiedName(),
-			Actual:   "invalid JSON mapping",
-			Message:  fmt.Sprintf("请求 JSON 与 proto 定义不匹配：%v", err),
-		}}
+	md := methodDesc.GetInputType()
+	var errs []models.RequestValidationError
+	validate := func(value any, raw []byte, path []string) {
+		before := len(errs)
+		if methodDesc.IsClientStreaming() && value == nil {
+			addValidationError(&errs, source, path, md.GetFullyQualifiedName(), value, "")
+			return
+		}
+		validateMessageJSON(value, md, path, source, &errs)
+		if len(errs) != before {
+			return
+		}
+		msg := codec.newMessage(md)
+		if err := codec.unmarshal(msg, raw); err != nil {
+			line, col := source.lineColumnForPath(path)
+			errs = append(errs, models.RequestValidationError{
+				Path:     pathString(path),
+				Line:     line,
+				Column:   col,
+				Expected: md.GetFullyQualifiedName(),
+				Actual:   "invalid JSON mapping",
+				Message:  fmt.Sprintf("%s 请求 JSON 与 proto 定义不匹配：%v", pathString(path), err),
+			})
+		}
 	}
 
-	return nil
+	if items, ok := doc.([]any); ok && methodDesc.IsClientStreaming() {
+		if len(items) == 0 {
+			addValidationError(&errs, source, nil, "non-empty array", items, "流式请求至少需要一条消息")
+			return errs
+		}
+		var rawItems []json.RawMessage
+		if err := json.Unmarshal(source.body, &rawItems); err != nil {
+			return []models.RequestValidationError{jsonParseValidationError(req.Body, err)}
+		}
+		// Use each original JSON fragment so duplicate field names across
+		// messages resolve to the correct source line and numbers stay exact.
+		offset := 0
+		for i, raw := range rawItems {
+			source.start = offset + bytes.Index(source.body[offset:], raw)
+			validate(items[i], raw, appendIndex(nil, i))
+			offset = source.start + len(raw)
+		}
+	} else {
+		validate(doc, source.body, nil)
+	}
+	return errs
 }
 
 func jsonParseValidationError(body string, err error) models.RequestValidationError {
@@ -401,7 +429,8 @@ func pathString(path []string) string {
 }
 
 type jsonSourceLocator struct {
-	body []byte
+	body  []byte
+	start int
 }
 
 func newJSONSourceLocator(body string) *jsonSourceLocator {
@@ -414,8 +443,8 @@ func (l *jsonSourceLocator) lineColumnForPath(path []string) (int, int) {
 }
 
 func (l *jsonSourceLocator) offsetForPath(path []string) int {
-	searchOffset := 0
-	foundOffset := 0
+	searchOffset := l.start
+	foundOffset := l.start
 	for _, part := range path {
 		key := stripIndex(part)
 		if key == "" || strings.HasPrefix(key, "[") {

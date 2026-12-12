@@ -15,6 +15,9 @@ export function EnvironmentEditor({ onClose }: Props) {
   const { environments, loadEnvironments, saveEnvironment, updateEnvironment, deleteEnvironment } = useEnvStore();
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [name, setName] = useState("");
+  const [color, setColor] = useState("");
+  const [production, setProduction] = useState(false);
+  const [error, setError] = useState("");
   const [vars, setVars] = useState<{ key: string; value: string }[]>([]);
 
   useEffect(() => { loadEnvironments(); }, [loadEnvironments]);
@@ -23,6 +26,9 @@ export function EnvironmentEditor({ onClose }: Props) {
     const env = environments.find((e) => e.id === selectedId);
     if (env) {
       setName(env.name);
+      setColor(env.color || "");
+      setProduction(env.isProduction);
+      setError("");
       const entries = Object.entries(env.variables ?? {}).map(([key, value]) => ({ key, value }));
       if (entries.length === 0) entries.push({ key: "", value: "" });
       setVars(entries);
@@ -31,8 +37,8 @@ export function EnvironmentEditor({ onClose }: Props) {
 
   const handleNew = async () => {
     const newName = `env-${environments.length + 1}`;
-    await saveEnvironment(newName, {});
-    await loadEnvironments();
+    const created = await saveEnvironment(newName, {});
+    setSelectedId(created.id);
   };
 
   const handleSave = async () => {
@@ -41,7 +47,11 @@ export function EnvironmentEditor({ onClose }: Props) {
     for (const v of vars) {
       if (v.key.trim()) variables[v.key.trim()] = v.value;
     }
-    await updateEnvironment(selectedId, name.trim(), variables);
+    try {
+      await updateEnvironment(selectedId, name.trim(), variables, color, production);
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   const handleDelete = async () => {
@@ -77,6 +87,7 @@ export function EnvironmentEditor({ onClose }: Props) {
                   onClick={() => setSelectedId(env.id)}
                   className={`w-full text-left px-3 py-2 text-xs hover:bg-[var(--surface-2)] ${selectedId === env.id ? "bg-[var(--surface-2)] text-[var(--state-info)]" : ""}`}
                 >
+                  <span style={{ color: env.isProduction ? "var(--state-error)" : env.color }}>● </span>
                   {env.name}
                   {env.isActive && <span className="ml-1 text-[var(--color-method-unary)]">●</span>}
                 </button>
@@ -103,6 +114,20 @@ export function EnvironmentEditor({ onClose }: Props) {
                     className="w-full"
                   />
                 </div>
+                <div className="flex items-center gap-2 mb-3 text-xs">
+                  <span>{t("rpc.color")}</span>
+                  {["", "#16a34a", "#0284c7", "#9333ea", "#d97706", "#dc2626"].map(value => (
+                    <button key={value} title={value || t("rpc.defaultColor")} aria-pressed={color === value}
+                      onClick={() => setColor(value)} className="size-4 rounded-full border border-[var(--line-strong)] aria-pressed:ring-2 ring-offset-1 ring-[var(--state-info)]"
+                      style={{ backgroundColor: value || "var(--surface-1)" }} />
+                  ))}
+                  <label className="flex items-center gap-1 ml-auto text-[var(--state-error)]">
+                    <input type="checkbox" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+                      checked={production} onChange={e => setProduction(e.target.checked)} />
+                    {t("rpc.production")}
+                  </label>
+                </div>
+                {error && <p className="text-xs text-[var(--state-error)]">{error}</p>}
                 <label className="text-[10px] text-[var(--text-muted)] mb-1 block">{t("environment.variables")}</label>
                 <div className="flex flex-col gap-1.5">
                   {vars.map((v, i) => (

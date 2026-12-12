@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/golang/protobuf/jsonpb"
+	"github.com/golang/protobuf/proto"
 	"github.com/jhump/protoreflect/desc"
 	"github.com/jhump/protoreflect/dynamic"
 )
@@ -39,7 +40,7 @@ func (c dynamicJSONCodec) unmarshal(msg *dynamic.Message, data []byte) error {
 	return msg.UnmarshalJSONPB(&jsonpb.Unmarshaler{AnyResolver: c.resolver}, data)
 }
 
-func (c dynamicJSONCodec) marshal(msg *dynamic.Message) ([]byte, error) {
+func (c dynamicJSONCodec) marshal(msg proto.Message) ([]byte, error) {
 	marshaler := *jsonMarshaler
 	marshaler.AnyResolver = c.resolver
 	var buf bytes.Buffer
@@ -66,7 +67,7 @@ func collectAllParserFiles(parser *ProtoParser) []*desc.FileDescriptor {
 	}
 	var files []*desc.FileDescriptor
 	seen := map[*desc.FileDescriptor]struct{}{}
-	for projectID := range parser.fileDescriptors {
+	for _, projectID := range parser.projectIDs() {
 		for _, fd := range parser.GetAllFileDescriptorsByProject(projectID) {
 			if _, ok := seen[fd]; ok {
 				continue

@@ -1,206 +1,363 @@
-import { useState, useEffect, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { useTranslation } from "react-i18next";
+import * as Popover from "@radix-ui/react-popover";
+import {
+  ArrowDown, ArrowUp, ChevronDown, ChevronRight, Ellipsis, FileText, FolderOpen, Pencil,
+  Play, Plus, Search, Trash2, X,
+} from "lucide-react";
 import { useAppStore } from "@/store/app-store";
 import { IconButton } from "@/components/ui/IconButton";
-import { SectionHeader } from "@/components/ui/SectionHeader";
-import {
-  ChevronRight,
-  ChevronDown,
-  FolderOpen,
-  Plus,
-  Trash2,
-  FileText,
-} from "lucide-react";
+import { Input } from "@/components/ui/Input";
+import { Button } from "@/components/ui/Button";
+import { openSavedRequest } from "@/lib/request-runner";
+import { reorderIDs } from "@/lib/collection-requests";
+import { cn } from "@/lib/utils";
+import { CollectionDialog } from "./CollectionDialog";
+import { SaveRequestDialog, syncSavedRequest } from "./SaveRequestDialog";
+import { RunCollectionDialog } from "./RunCollectionDialog";
+import { useCollectionSearch } from "./useCollectionSearch";
 
-interface CollectionWithRequests {
-  collection: AppCollection;
-  requests: SavedRequest[];
-}
+type Item = AppCollection | SavedRequest;
+type Modal = { type: "name"; collection?: AppCollection }
+  | { type: "edit"; request: SavedRequest }
+  | { type: "delete"; item: Item }
+  | { type: "run"; collection: AppCollection };
+
+const isRequest = (item: Item): item is SavedRequest => "collectionId" in item;
+const itemKey = (item: Item) => (isRequest(item) ? "request-" : "collection-") + item.id;
+const smallIcon = "h-6 w-6 border-transparent bg-transparent shrink-0";
+const changed = () => document.dispatchEvent(new CustomEvent("rpccall:collections-changed"));
 
 export function CollectionPanel() {
   const { t } = useTranslation();
-  const { addTab } = useAppStore();
-  const [collections, setCollections] = useState<CollectionWithRequests[]>([]);
-  const [expanded, setExpanded] = useState<Set<number>>(new Set());
-  const [loading, setLoading] = useState(false);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const cols = (await window.go.main.App.ListCollections()) ?? [];
-      const result: CollectionWithRequests[] = [];
-      for (const c of cols) {
-        const reqs = (await window.go.main.App.ListCollectionRequests(c.id)) ?? [];
-        result.push({ collection: c, requests: reqs });
-      }
-      setCollections(result);
-    } finally {
-      setLoading(false);
+  const [collections, setCollections] = useState<AppCollection[]>([]);
+  const [expanded, setExpanded] = useState(new Set<number>());
+  const [collapsed, setCollapsed] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [modal, setModal] = useState<Modal>();
+  const [dropTarget, setDropTarget] = useState("");
+  const dragged = useRef<Item>();
+  const query = searchOpen && !collapsed ? text.trim() : "";
+  const search = useCollectionSearch(query, revision);
+  const matches = useMemo(() => {
+    const grouped = new Map<number, SavedRequest[]>();
+    for (const req of search?.rows ?? []) {
+      if (!grouped.has(req.collectionId)) grouped.set(req.collectionId, []);
+      grouped.get(req.collectionId)!.push(req);
     }
+    return grouped;
+  }, [search]);
+
+  useEffect(() => {
+    const refresh = () => setRevision(n => n + 1);
+    document.addEventListener("rpccall:collections-changed", refresh);
+    return () => document.removeEventListener("rpccall:collections-changed", refresh);
   }, []);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let active = true;
+    window.go.main.App.ListCollections().then(rows => {
+      if (active) setCollections(rows ?? []);
+    }).catch(err => {
+      if (active) setError(String(err));
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [revision]);
 
-  useEffect(() => {
-    const handler = () => load();
-    document.addEventListener("rpccall:collections-changed", handler);
-    return () => document.removeEventListener("rpccall:collections-changed", handler);
-  }, [load]);
-
-  const toggle = (id: number) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
+  function toggle(id: number) {
+    setExpanded(current => {
+      const next = new Set(current);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }
 
-  const handleNewCollection = async () => {
-    const name = prompt(t("collections.collectionName"));
-    if (!name?.trim()) return;
+  async function reorder(item: Item, target: Item, siblings: Item[]) {
+    if (query) return;
     try {
-      await window.go.main.App.SaveCollection(name.trim());
-    } catch { /* ignore */ }
-    load();
-  };
-
-  const handleDeleteCollection = async (e: React.MouseEvent, id: number) => {
-    e.stopPropagation();
-    try {
-      await window.go.main.App.DeleteCollection(id);
-    } catch { /* ignore */ }
-    load();
-  };
-
-  const handleDeleteRequest = async (e: React.MouseEvent, id: number) => {
-    e.stopPropagation();
-    try {
-      await window.go.main.App.DeleteSavedRequest(id);
-    } catch { /* ignore */ }
-    load();
-  };
-
-  const handleLoadRequest = (req: SavedRequest) => {
-    let metadata: { key: string; value: string; enabled: boolean }[] = [];
-    try {
-      const parsed = JSON.parse(req.metadata);
-      if (Array.isArray(parsed)) {
-        metadata = parsed.map((m: { key: string; value: string }) => ({
-          key: m.key ?? "",
-          value: m.value ?? "",
-          enabled: true,
-        }));
+      if (isRequest(item) && item.collectionId !== (isRequest(target) ? target.collectionId : target.id)) {
+        const collectionId = isRequest(target) ? target.collectionId : target.id;
+        const moved = await window.go.main.App.SaveRequestToCollection({ ...item, collectionId });
+        if (!moved) throw new Error(t("collection:saveFailed"));
+        syncSavedRequest(moved);
+      } else {
+        if (isRequest(item) !== isRequest(target)) return;
+        const ids = reorderIDs(siblings, item.id, target.id);
+        if (!ids) return;
+        if (isRequest(item)) await window.go.main.App.ReorderRequests(item.collectionId, ids);
+        else await window.go.main.App.ReorderCollections(ids);
       }
-    } catch { /* ignore */ }
+      changed();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
 
-    const method = {
-      serviceName: req.serviceName,
-      methodName: req.methodName,
-      fullName: `${req.serviceName}/${req.methodName}`,
-      methodType: req.methodType as "unary" | "server_streaming" | "client_streaming" | "bidi_streaming",
-      inputTypeName: "",
-      outputTypeName: "",
-    };
-
-    addTab(method);
-    setTimeout(() => {
-      const state = useAppStore.getState();
-      const newTab = state.tabs.find((t) => t.id === state.activeTabId);
-      if (newTab) {
-        state.updateTab(newTab.id, {
-          address: req.address,
-          requestBody: req.requestBody,
-          metadata,
-          useTls: req.useTls,
-          certPath: req.certPath,
-          keyPath: req.keyPath,
-          caPath: req.caPath,
-        });
-        if (req.id) {
-          state.markCollectionLoaded(newTab.id, req.id);
+  function rowProps(item: Item, siblings: Item[]) {
+    const validDrop = (source: Item) => isRequest(source)
+      ? (isRequest(item) ? item.id !== source.id : item.id !== source.collectionId)
+      : !isRequest(item) && source.id !== item.id;
+    const end = () => { dragged.current = undefined; setDropTarget(""); };
+    return {
+      draggable: !query,
+      className: cn("flex shrink-0 items-center gap-1 pr-2 hover:bg-[var(--surface-1)]",
+        isRequest(item) ? "pl-7 text-[11px]" : "pl-2 text-xs",
+        itemKey(item) === dropTarget && "bg-[var(--state-info)]/15 ring-1 ring-inset ring-[var(--state-info)]"),
+      onDragStart: (event: DragEvent) => {
+        dragged.current = item;
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("application/x-rpccall-favorite", itemKey(item));
+      },
+      onDragOver: (event: DragEvent) => {
+        if (query || !dragged.current || !validDrop(dragged.current)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        setDropTarget(itemKey(item));
+      },
+      onDragLeave: () => setDropTarget(current => current === itemKey(item) ? "" : current),
+      onDragEnd: end,
+      onDrop: (event: DragEvent) => {
+        const source = dragged.current;
+        end();
+        if (source && validDrop(source)) {
+          event.preventDefault();
+          void reorder(source, item, siblings);
         }
-      }
-    }, 0);
-  };
+      },
+    };
+  }
+
+  function actions(item: Item, siblings: Item[], index: number) {
+    return (
+      <ActionMenu
+        item={item}
+        edit={() => setModal(isRequest(item) ? { type: "edit", request: item } : { type: "name", collection: item })}
+        remove={() => setModal({ type: "delete", item })}
+        moveUp={!query && index > 0 ? () => reorder(item, siblings[index - 1], siblings) : undefined}
+        moveDown={!query && index + 1 < siblings.length ? () => reorder(item, siblings[index + 1], siblings) : undefined}
+      />
+    );
+  }
+
+  function requests(rows: SavedRequest[]) {
+    return rows.map((request, index) => (
+      <div key={request.id} data-request-id={request.id} {...rowProps(request, rows)}>
+        <button
+          className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left"
+          title={request.name + "\n" + request.serviceName + "/" + request.methodName}
+          onClick={() => openSavedRequest(request).catch(err => setError(String(err)))}
+        >
+          <FileText size={11} className="shrink-0 text-[var(--text-muted)]" />
+          <span className="truncate">{request.name}</span>
+        </button>
+        {actions(request, rows, index)}
+      </div>
+    ));
+  }
+
+  const filtered = query
+    ? collections.filter(c => matches.has(c.id) || c.name.toLowerCase().includes(query.toLowerCase()))
+    : collections;
+  const pending = loading || (!!query && !search);
 
   return (
-    <div className="flex flex-col border-t border-[var(--line-soft)]">
-      <SectionHeader
-        title={t("collections.title")}
-        right={(
-          <IconButton
-            onClick={handleNewCollection}
-            size="sm"
-            title={t("collections.newCollection")}
-            aria-label={t("collections.newCollection")}
-          >
-            <Plus size={14} />
-          </IconButton>
-        )}
-      />
-      {loading && (
-        <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)]">{t("collections.loading")}</div>
+    <div data-collection-panel className="flex flex-col min-h-0 shrink-0 max-h-[40%] overflow-hidden border-t border-[var(--line-soft)]">
+      <div className="flex h-8 shrink-0 items-center gap-1 border-b border-[var(--line-soft)] px-2">
+        <button
+          className="flex min-w-0 flex-1 items-center gap-1 text-[11px] font-medium tracking-wide text-[var(--text-muted)] hover:text-[var(--text-normal)]"
+          onClick={() => setCollapsed(v => !v)}
+          aria-expanded={!collapsed}
+          title={t("collection:help")}
+        >
+          {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+          <span className="truncate">{t("collections.title")} ({collections.length})</span>
+        </button>
+        <IconButton size="sm" title={t("collection:search")} aria-label={t("collection:search")}
+          className={smallIcon} tone={searchOpen ? "primary" : "neutral"} onClick={() => {
+            setSearchOpen(collapsed || !searchOpen);
+            if (!collapsed && searchOpen) setText("");
+            setCollapsed(false);
+          }}>
+          {searchOpen && !collapsed ? <X size={13} /> : <Search size={13} />}
+        </IconButton>
+        <IconButton size="sm" title={t("collections.newCollection")} aria-label={t("collections.newCollection")}
+          className={smallIcon} onClick={() => setModal({ type: "name" })}>
+          <Plus size={14} />
+        </IconButton>
+      </div>
+      {!collapsed && searchOpen && (
+        <div className="shrink-0 p-1">
+          <Input dense autoFocus value={text} onChange={e => setText(e.target.value)} placeholder={t("collection:search")}
+            onKeyDown={e => { if (e.key === "Escape") { setText(""); setSearchOpen(false); } }} />
+        </div>
       )}
-      <div className="flex flex-col pb-1">
-        {collections.map(({ collection, requests }) => (
-          <div key={collection.id} className="group">
-            <div
-              onClick={() => toggle(collection.id)}
-              className="flex items-center gap-1.5 w-full px-3 py-1.5 text-xs hover:bg-[var(--surface-1)] cursor-pointer"
-            >
-              {expanded.has(collection.id) ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-              <FolderOpen size={12} className="text-[var(--text-muted)]" />
-              <span className="truncate flex-1 text-left text-[var(--text-normal)]">{collection.name}</span>
-              <span className="text-[10px] text-[var(--text-muted)]">{requests.length}</span>
-              <IconButton
-                onClick={(e) => handleDeleteCollection(e, collection.id)}
-                tone="danger"
-                size="sm"
-                className="opacity-0 group-hover:opacity-100 h-5 w-5 border-transparent bg-transparent"
-                title={t("common.delete")}
-              >
-                <Trash2 size={11} />
-              </IconButton>
+      {!collapsed && (
+        <div data-collection-list className="flex min-h-0 flex-col overflow-y-auto overscroll-contain pb-1">
+          {(error || search?.error) && (
+            <button className="shrink-0 break-all p-2 text-left text-[11px] text-[var(--state-error)]"
+              onClick={() => { setError(""); changed(); }}>
+              {error || search?.error}
+            </button>
+          )}
+          {(pending || !filtered.length) && (
+            <div className="shrink-0 px-3 py-2 text-[11px] text-[var(--text-muted)]">
+              {pending ? t("collections.loading") : query ? t("collection:empty") : t("collections.noCollections")}
             </div>
-            {expanded.has(collection.id) && (
-              <div className="flex flex-col">
-                {requests.map((req) => (
-                  <div
-                    key={req.id}
-                    onClick={() => handleLoadRequest(req)}
-                    className="flex items-center gap-1.5 pl-8 pr-3 py-1 text-[11px] hover:bg-[var(--surface-1)] cursor-pointer group/req"
-                  >
-                    <FileText size={10} className="text-[var(--text-muted)] shrink-0" />
-                    <span className="truncate flex-1 text-left text-[var(--text-normal)]">{req.name}</span>
-                    <IconButton
-                      onClick={(e) => handleDeleteRequest(e, req.id)}
-                      tone="danger"
-                      size="sm"
-                      className="opacity-0 group-hover/req:opacity-100 h-5 w-5 border-transparent bg-transparent"
-                      title={t("common.delete")}
-                    >
-                      <Trash2 size={11} />
+          )}
+          {filtered.map((col, index) => {
+            const open = !!query || expanded.has(col.id);
+            return (
+              <div key={col.id} className="shrink-0">
+                <div data-collection-id={col.id} {...rowProps(col, filtered)}>
+                  <button className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left" aria-expanded={open}
+                    onClick={() => toggle(col.id)} disabled={!!query} title={col.name}>
+                    {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    <FolderOpen size={12} className="shrink-0 text-[var(--text-muted)]" />
+                    <span className="flex-1 truncate">{col.name}</span>
+                    <span className="text-[10px] text-[var(--text-muted)]">{query ? (matches.get(col.id)?.length ?? 0) + "/" : ""}{col.requestCount}</span>
+                  </button>
+                  {!!col.requestCount && !query && (
+                    <IconButton size="sm" className={smallIcon} title={t("collection:run")} aria-label={t("collection:run")}
+                      onClick={() => setModal({ type: "run", collection: col })}>
+                      <Play size={12} />
                     </IconButton>
-                  </div>
-                ))}
-                {requests.length === 0 && (
-                  <div className="pl-8 pr-3 py-1.5 text-[10px] text-[var(--text-muted)]">
-                    {t("collections.noRequests")}
-                  </div>
+                  )}
+                  {actions(col, filtered, index)}
+                </div>
+                {query ? requests(matches.get(col.id) ?? []) : open && (
+                  <ExpandedRequests collectionId={col.id} revision={revision}>{requests}</ExpandedRequests>
                 )}
               </div>
-            )}
-          </div>
-        ))}
-        {collections.length === 0 && !loading && (
-          <div className="px-3 py-2 text-[10px] text-[var(--text-muted)]">
-            {t("collections.noCollections")}
-          </div>
-        )}
-      </div>
+            );
+          })}
+        </div>
+      )}
+      {modal?.type === "edit" && <SaveRequestDialog request={modal.request} onClose={() => setModal(undefined)} />}
+      {modal?.type === "run" && <RunCollectionDialog collection={modal.collection} onClose={() => setModal(undefined)} />}
+      {modal && (modal.type === "name" || modal.type === "delete") && (
+        <ManageDialog modal={modal} close={() => setModal(undefined)} onCreated={() => {
+          setCollapsed(false);
+          setText("");
+        }} />
+      )}
     </div>
+  );
+}
+
+function ExpandedRequests({ collectionId, revision, children }: {
+  collectionId: number; revision: number; children: (rows: SavedRequest[]) => React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  const [rows, setRows] = useState<SavedRequest[]>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    window.go.main.App.ListCollectionRequests(collectionId).then(data => {
+      if (active) { setRows(data ?? []); setError(""); }
+    }).catch(err => { if (active) setError(String(err)); });
+    return () => { active = false; };
+  }, [collectionId, revision]);
+  if (!error && rows?.length) return <>{children(rows)}</>;
+  return <div className="pl-7 py-1.5 text-[11px] text-[var(--text-muted)]">{error || t(rows ? "collections.noRequests" : "collections.loading")}</div>;
+}
+
+interface ActionProps {
+  item: Item;
+  edit: () => void;
+  remove: () => void;
+  moveUp?: () => void;
+  moveDown?: () => void;
+}
+
+function ActionMenu({ item, edit, remove, moveUp, moveDown }: ActionProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const action = (label: string, Icon: typeof Trash2, run: () => void, danger = false) => (
+    <button className={cn("flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-[var(--surface-2)]",
+      danger && "text-[var(--state-error)]")}
+      onClick={() => { setOpen(false); run(); }}>
+      <Icon size={12} />{label}
+    </button>
+  );
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger asChild>
+        <IconButton size="sm" className={smallIcon} title={t("collection:actions")} aria-label={item.name + " · " + t("collection:actions")}>
+          <Ellipsis size={14} />
+        </IconButton>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content align="end" sideOffset={2} collisionPadding={6}
+          className="z-40 min-w-32 rounded-md border border-[var(--line-soft)] bg-[var(--surface-0)] p-1 shadow-lg">
+          {action(t(isRequest(item) ? "collection:edit" : "collection:rename"), Pencil, edit)}
+          {moveUp && action(t("collection:moveUp"), ArrowUp, moveUp)}
+          {moveDown && action(t("collection:moveDown"), ArrowDown, moveDown)}
+          {action(t("common.delete"), Trash2, remove, true)}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function ManageDialog({ modal, close, onCreated }: {
+  modal: Extract<Modal, { type: "name" | "delete" }>; close: () => void; onCreated: () => void;
+}) {
+  const { t } = useTranslation();
+  const [name, setName] = useState(modal.type === "name" ? modal.collection?.name ?? "" : "");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const deleting = modal.type === "delete";
+  const title = deleting ? t("common.delete") : t(modal.collection ? "collection:rename" : "collections.newCollection");
+
+  async function submit() {
+    if (busy || (!deleting && !name.trim())) return;
+    setBusy(true);
+    try {
+      const app = window.go.main.App;
+      if (modal.type === "name") {
+        if (modal.collection) await app.UpdateCollection(modal.collection.id, name.trim());
+        else { await app.SaveCollection(name.trim()); onCreated(); }
+      } else {
+        const item = modal.item;
+        const { tabs, clearCollectionLink } = useAppStore.getState();
+        if (isRequest(item)) await app.DeleteSavedRequest(item.id);
+        else await app.DeleteCollection(item.id);
+        for (const tab of tabs) {
+          if (isRequest(item) ? tab.collectionRequestId === item.id : tab.savedRequest?.collectionId === item.id) {
+            clearCollectionLink(tab.id);
+          }
+        }
+      }
+      changed();
+      close();
+    } catch (err) { setError(String(err)); } finally { setBusy(false); }
+  }
+
+  return (
+    <CollectionDialog title={title} onClose={close} busy={busy}>
+      <div className="space-y-3 p-4">
+        {deleting ? (
+          <p className="break-words">{isRequest(modal.item)
+            ? t("collection:deleteRequest", { name: modal.item.name })
+            : t("collection:deleteCollection", { name: modal.item.name, count: modal.item.requestCount })}</p>
+        ) : (
+          <Input autoFocus value={name} placeholder={t("collections.collectionName")}
+            onChange={event => setName(event.target.value)}
+            onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) void submit(); }} />
+        )}
+        {error && <p role="alert" className="text-[var(--state-error)]">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={close} disabled={busy}>{t("common.cancel")}</Button>
+          <Button variant={deleting ? "danger" : "primary"} onClick={submit} disabled={busy || (!deleting && !name.trim())}>
+            {t(deleting ? "common.delete" : "common.save")}
+          </Button>
+        </div>
+      </div>
+    </CollectionDialog>
   );
 }

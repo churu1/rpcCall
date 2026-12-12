@@ -17,7 +17,8 @@ import { JsonEditor, type JsonEditorDiagnostic } from "./JsonEditor";
 import { AutocompletePopup } from "./AutocompletePopup";
 import { GrpcurlDialog } from "./GrpcurlDialog";
 import { buildGrpcurlCommand } from "@/lib/grpcurl-export";
-import { mergeMetadata } from "@/lib/metadata-profile";
+import { effectiveAddress } from "@/lib/request-data";
+import { prepareRequest } from "@/lib/request-runner";
 
 function parseJsonToEntries(json: string): MetadataEntry[] | null {
   try {
@@ -262,6 +263,7 @@ export function RequestEditor() {
   const { t } = useTranslation();
   const { activeTabId, tabs, updateTab } = useAppStore();
   const tab = tabs.find((t) => t.id === activeTabId);
+  const env = useEnvStore(s => s.activeEnv);
   const [activePanel, setActivePanel] = useState<"body" | "metadata" | "benchmark" | "chain" | "mock" | "decode">("body");
   const [decodeSeedPayload, setDecodeSeedPayload] = useState("");
   const [decodeSeedMessageType, setDecodeSeedMessageType] = useState("");
@@ -327,10 +329,12 @@ export function RequestEditor() {
       setAcFields([]);
       return;
     }
+    let active = true;
     window.go.main.App.GetMessageFields(tab.projectId, tab.method.serviceName, tab.method.methodName)
-      .then((fields) => setAcFields(fields ?? []))
-      .catch(() => setAcFields([]));
-  }, [tab?.projectId, tab?.method?.serviceName, tab?.method?.methodName]);
+      .then(fields => { if (active) setAcFields(fields ?? []); })
+      .catch(() => { if (active) setAcFields([]); });
+    return () => { active = false; };
+  }, [tab?.projectId, tab?.method]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -427,6 +431,7 @@ export function RequestEditor() {
 
   if (!tab) return null;
 
+  const profileAddress = effectiveAddress(tab.address, env);
   const panels = [
     { key: "body" as const, label: t("panels.requestBody") },
     { key: "metadata" as const, label: `${t("panels.metadata")} (${tab.metadata.length})` },
@@ -500,35 +505,9 @@ export function RequestEditor() {
 
   const handleExportGrpcurl = async () => {
     if (!tab?.method) return;
-    const resolveVariables = useEnvStore.getState().resolveVariables;
     try {
-      let metadata = tab.metadata;
-      try {
-        const profile = await window.go.main.App.GetMetadataProfile(tab.address);
-        if (profile?.enabled) {
-          metadata = mergeMetadata(tab.metadata, profile.metadata.map((m) => ({ ...m, enabled: true })));
-        }
-      } catch { /* ignore profile load errors */ }
-
-      const resolvedMetadata = metadata
-        .filter((m) => m.enabled && m.key.trim())
-        .map((m) => ({ key: m.key.trim(), value: resolveVariables(m.value) }));
-
-      const command = buildGrpcurlCommand({
-        address: resolveVariables(tab.address),
-        method: {
-          serviceName: tab.method.serviceName,
-          methodName: tab.method.methodName,
-          fullName: tab.method.fullName,
-          methodType: tab.method.methodType,
-        },
-        body: resolveVariables(tab.requestBody),
-        metadata: resolvedMetadata,
-        useTls: tab.useTls,
-        certPath: tab.certPath,
-        keyPath: tab.keyPath,
-        caPath: tab.caPath,
-      });
+      const request = await prepareRequest(tab);
+      const command = buildGrpcurlCommand({ ...request, method: tab.method });
       setGrpcurlStreaming(
         tab.method.methodType === "server_streaming" ||
           tab.method.methodType === "client_streaming" ||
@@ -632,7 +611,7 @@ export function RequestEditor() {
           />
         ) : activePanel === "metadata" ? (
           <>
-            <MetadataProfileBar address={tab.address} />
+            <MetadataProfileBar key={profileAddress} address={profileAddress} />
             <MetadataTable
               key={tab.id}
               entries={tab.metadata}

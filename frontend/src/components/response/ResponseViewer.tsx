@@ -1,16 +1,17 @@
-import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore, type MetadataEntry } from "@/store/app-store";
 import { cn } from "@/lib/utils";
-import { Clock, AlertCircle, CheckCircle2, Sparkles, Loader2, ChevronDown, ChevronRight, Stethoscope, X, Binary } from "lucide-react";
+import { Clock, AlertCircle, CheckCircle2, Sparkles, Loader2, ChevronDown, ChevronRight, ChevronLeft, Copy, Stethoscope, X, Binary } from "lucide-react";
 import { SearchBar, type SearchMatch } from "@/components/search/SearchBar";
 import { TimingBar } from "./TimingBar";
 import { highlightJsonHtml } from "@/components/editor/JsonEditor";
-import { buildJsonTreeSearchText, JsonTreeViewer } from "./JsonTreeViewer";
+import { JsonTreeViewer } from "./JsonTreeViewer";
 import { DecodeResultPanel } from "@/components/decode/DecodeResultPanel";
 import { MetadataProfileDialog } from "@/components/metadata/MetadataProfileDialog";
-import { parseJsonBody } from "@/lib/metadata-profile";
+import { copyResponseText, indexResponseMatches, pageBounds, parseResponseTree, rawPageSize, treeSearchIndex } from "@/lib/response-tools";
 import {
+  automaticResponseLimit,
   fetchDecodedProtobufFields,
   renderDecodedProtobufJson,
 } from "@/lib/decode-protobuf-fields";
@@ -115,21 +116,74 @@ function renderJsonHtmlWithSearch(text: string, matches: SearchMatch[], currentI
   return out;
 }
 
+const RawResponse = memo(function RawResponse({ text, live, matches, currentIndex }: {
+  text: string; live: boolean; matches: SearchMatch[]; currentIndex: number;
+}) {
+  const { t } = useTranslation();
+  const preRef = useRef<HTMLPreElement>(null);
+  const current = matches[currentIndex];
+  const lightweight = live || text.length > automaticResponseLimit || matches.length > 1000;
+  const pages = lightweight ? Math.max(1, Math.ceil(text.length / rawPageSize)) : 1;
+  const [manual, setManual] = useState<{ page: number; match?: SearchMatch }>();
+  const requested = manual && manual.match === current ? manual.page
+    : current ? Math.floor(current.start / rawPageSize) : live ? pages - 1 : 0;
+  const page = Math.max(0, Math.min(requested, pages - 1));
+  const { start, end } = pageBounds(text, page, current);
+  const highlight = current && current.start >= start && current.start < end;
+  const html = useMemo(() => lightweight ? "" : renderJsonHtmlWithSearch(text, matches, currentIndex),
+    [text, lightweight, matches, currentIndex]);
+
+  useEffect(() => {
+    const pre = preRef.current;
+    if (!pre) return;
+    if (current) pre.querySelector("[data-current-match]")?.scrollIntoView({ block: "center" });
+    else if (pre.parentElement && !live) pre.parentElement.scrollTop = 0;
+  }, [current, page, live]);
+
+  return (
+    <>
+      {pages > 1 && (
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-[var(--surface-1)] px-3 py-1 text-[11px] text-[var(--text-muted)]">
+          <span className="truncate" title={t("responseTools.large")}>{t("responseTools.large")}</span>
+          <span className="flex shrink-0 items-center gap-1 tabular-nums">
+            <IconButton size="sm" title={t("responseTools.previous")} disabled={page === 0}
+              onClick={() => setManual({ page: page - 1, match: current })}><ChevronLeft size={14} /></IconButton>
+            {page + 1} / {pages}
+            <IconButton size="sm" title={t("responseTools.next")} disabled={page + 1 === pages}
+              onClick={() => setManual({ page: page + 1, match: current })}><ChevronRight size={14} /></IconButton>
+          </span>
+        </div>
+      )}
+      <pre ref={preRef} className="text-[var(--rpccall-json-font-size)] p-3 font-[var(--font-mono)] leading-relaxed whitespace-pre-wrap break-all">
+        {lightweight ? (
+          highlight ? <>
+            {text.slice(start, current.start)}
+            <mark className={currentSearchMarkClass} data-current-match>{text.slice(current.start, current.end)}</mark>
+            {text.slice(current.end, end)}
+          </> : text.slice(start, end)
+        ) : <code dangerouslySetInnerHTML={{ __html: html }} />}
+      </pre>
+    </>
+  );
+});
+
+const noMatches: SearchMatch[] = [];
+
 export function ResponseViewer() {
   const { t } = useTranslation();
-  const { activeTabId, tabs } = useAppStore();
-  const tab = tabs.find((t) => t.id === activeTabId);
+  const tab = useAppStore(state => state.tabs.find(t => t.id === state.activeTabId));
   const [activePanel, setActivePanel] = useState<"body" | "headers" | "trailers" | "chain" | "decode">("body");
   const [decodeActive, setDecodeActive] = useState(false);
-  const [viewMode, setViewMode] = useState<"raw" | "tree">("raw");
+  const [treeSelection, setTreeSelection] = useState<symbol>();
+  const [original, setOriginal] = useState(false);
+  const [copyNotice, setCopyNotice] = useState("");
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [showMetadataProfileDialog, setShowMetadataProfileDialog] = useState(false);
   const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
   const [searchCurrentIndex, setSearchCurrentIndex] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
-  const preRef = useRef<HTMLPreElement>(null);
-  const [decodedProtobufFields, setDecodedProtobufFields] = useState<Record<string, unknown>>({});
+  const [decoded, setDecoded] = useState<{ key: symbol; body: string }>();
 
   const [aiResult, setAiResult] = useState<string | null>(null);
   const [aiType, setAiType] = useState<"analyze" | "diagnose" | null>(null);
@@ -201,19 +255,6 @@ export function ResponseViewer() {
     setSearchCurrentIndex(currentIndex);
   }, []);
 
-  const scrollToCurrent = useCallback(() => {
-    requestAnimationFrame(() => {
-      const el = preRef.current?.querySelector("[data-current-match]");
-      el?.scrollIntoView({ block: "center", behavior: "smooth" });
-    });
-  }, []);
-
-  useEffect(() => {
-    if (searchMatches.length > 0 && searchCurrentIndex >= 0) {
-      scrollToCurrent();
-    }
-  }, [searchCurrentIndex, searchMatches, scrollToCurrent]);
-
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -256,27 +297,54 @@ export function ResponseViewer() {
     }
   }, [activePanel, chainResults]);
 
-  useEffect(() => {
-    let cancelled = false;
-    setDecodedProtobufFields({});
-    const body = tab?.responseBody;
-    if (!body) return;
-    fetchDecodedProtobufFields(body)
-      .then((fields) => {
-        if (!cancelled) setDecodedProtobufFields(fields);
-      })
-      .catch(() => {
-        // Keep the original response when decoding metadata is unavailable.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [tab?.responseBody]);
+  const body = tab?.responseBody ?? "";
+  const loading = !!tab?.isLoading;
+  // Each new response starts in text mode. A previous tab's tree selection must
+  // never trigger eager parsing or expansion of a newly arrived large reply.
+  const identity = useMemo(() => Symbol(), [tab?.id, body, loading]);
+  const viewMode = identity === treeSelection ? "tree" : "raw";
 
-  const rawDisplayBody = useMemo(
-    () => renderDecodedProtobufJson(tab?.responseBody || "", decodedProtobufFields),
-    [tab?.responseBody, decodedProtobufFields],
-  );
+  useEffect(() => {
+    setDecoded(undefined);
+    if (loading || !body || body.length > automaticResponseLimit || body.includes("\n---\n")) return;
+    let cancelled = false;
+    fetchDecodedProtobufFields(body).then(fields => {
+      if (cancelled) return;
+      const text = renderDecodedProtobufJson(body, fields);
+      if (text !== body) setDecoded({ key: identity, body: text });
+    }).catch(() => {
+      // Decoding is optional. The original response is always available.
+    });
+    return () => { cancelled = true; };
+  }, [body, identity, loading]);
+
+  const hasDecoded = decoded?.key === identity;
+  const displayBody = hasDecoded && !original ? decoded.body : body;
+  const tree = useMemo(() => viewMode === "tree" ? parseResponseTree(displayBody) : undefined,
+    [viewMode, displayBody]);
+  const searchIndex = useMemo(() => {
+    if (!showSearch || tree === undefined) return;
+    try { return treeSearchIndex(tree); } catch { return undefined; }
+  }, [showSearch, tree]);
+  const canSaveDefaultMetadata = useMemo(() => {
+    if (loading || tab?.statusCode !== "OK" || !body || body.includes("\n---\n")) return false;
+    return body.length > automaticResponseLimit ? /^\s*[\[{]/.test(body) : !!parseResponseTree(body);
+  }, [loading, tab?.statusCode, body]);
+
+  useEffect(() => {
+    if (!copyNotice) return;
+    const timer = setTimeout(() => setCopyNotice(""), 2200);
+    return () => clearTimeout(timer);
+  }, [copyNotice]);
+
+  async function copyOriginal() {
+    try {
+      await copyResponseText(body);
+      setCopyNotice(t("responseTools.copied"));
+    } catch {
+      setCopyNotice(t("responseTools.copyFailed"));
+    }
+  }
 
   if (!tab) return null;
 
@@ -295,8 +363,8 @@ export function ResponseViewer() {
       ? "text-[var(--state-success)]"
       : "text-[var(--state-error)]"
     : "";
-  const canSaveDefaultMetadata = tab.statusCode === "OK" && !!tab.responseBody && !!parseJsonBody(tab.responseBody);
-  const responseSearchText = showSearch && viewMode === "tree" ? buildJsonTreeSearchText(tab.responseBody) : rawDisplayBody;
+  const checks = tab.assertionResults ?? [];
+  const passed = checks.filter(c => c.passed).length;
 
   return (
     <div className="flex flex-col h-full bg-[var(--surface-1)]" ref={containerRef} tabIndex={-1}>
@@ -375,26 +443,51 @@ export function ResponseViewer() {
       {activePanel === "body" && tab.timing && (
         <TimingBar timing={tab.timing} />
       )}
+      {activePanel === "body" && checks.length > 0 && (
+        <details className="max-h-[130px] shrink-0 overflow-auto border-b px-3 py-1.5 text-xs">
+          <summary className={cn("cursor-pointer font-medium", passed === checks.length ? "text-[var(--state-success)]" : "text-[var(--state-error)]")}>
+            {t("responseTools.assertions", { passed, total: checks.length })}
+          </summary>
+          {checks.map((check, i) => (
+            <div key={i} className="mt-1.5 flex items-start gap-2 break-all">
+              <Badge tone={check.passed ? "success" : "danger"} className="shrink-0">{t(check.passed ? "responseTools.passed" : "responseTools.failed")}</Badge>
+              <span>{check.message}</span>
+            </div>
+          ))}
+        </details>
+      )}
       {activePanel === "body" && (
         <SearchBar
           visible={showSearch}
           onClose={() => setShowSearch(false)}
-          text={responseSearchText}
+          text={showSearch ? searchIndex?.text ?? displayBody : ""}
+          indexMatches={displayBody.length > automaticResponseLimit ? indexResponseMatches : undefined}
           onHighlight={handleHighlight}
           onQueryChange={setSearchQuery}
         />
       )}
-      {activePanel === "body" && tab.responseBody && (
-        <div className="flex items-center gap-1 px-3 py-1 border-b">
-          <PanelTabs
+      {activePanel === "body" && !!body && (
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-3 py-1">
+          {!loading && <PanelTabs<"raw" | "tree">
             active={viewMode}
-            onChange={(k) => setViewMode(k)}
+            onChange={key => setTreeSelection(key === "tree" ? identity : undefined)}
             tabs={[
-              { key: "raw", label: t("response.raw") },
+              { key: "raw", label: t("responseTools.text") },
               { key: "tree", label: t("response.tree") },
             ]}
             className="px-0 py-0"
-          />
+          />}
+          {hasDecoded && (
+            <Button size="sm" variant="ghost" className="shrink-0" onClick={() => setOriginal(!original)}>
+              {t(original ? "responseTools.decoded" : "responseTools.original")}
+            </Button>
+          )}
+          {viewMode === "tree" && (
+            <span className="truncate text-[10px] text-[var(--text-muted)]" title={t("responseTools.fieldHint")}>{t("responseTools.fieldHint")}</span>
+          )}
+          {copyNotice && <span role="status" className="shrink-0 text-[11px]">{copyNotice}</span>}
+          <IconButton size="sm" className="ml-auto shrink-0" title={t("responseTools.copyOriginal")}
+            aria-label={t("responseTools.copyOriginal")} onClick={copyOriginal}><Copy size={13} /></IconButton>
         </div>
       )}
       {(aiResult || aiError) && (
@@ -425,22 +518,24 @@ export function ResponseViewer() {
         ) : activePanel === "chain" && tab.chainResults ? (
           <ChainResultsView results={tab.chainResults} />
         ) : activePanel === "body" ? (
-          tab.responseBody ? (
-            viewMode === "tree" ? (
+          body ? (
+            tree !== undefined && (!showSearch || searchIndex) ? (
               <JsonTreeViewer
-                json={tab.responseBody}
+                key={tab.id}
+                json={displayBody}
+                parsed={tree}
                 searchQuery={showSearch ? searchQuery : ""}
-                currentMatchIndex={searchCurrentIndex}
-                decodedFields={decodedProtobufFields}
+                currentOffset={showSearch ? searchMatches[searchCurrentIndex]?.start : undefined}
+                index={searchIndex}
               />
             ) : (
-              <pre ref={preRef} className="text-[var(--rpccall-json-font-size)] p-3 font-[var(--font-mono)] leading-relaxed whitespace-pre-wrap">
-                <code dangerouslySetInnerHTML={{
-                  __html: showSearch && searchMatches.length > 0
-                    ? renderJsonHtmlWithSearch(rawDisplayBody, searchMatches, searchCurrentIndex)
-                    : highlightJsonHtml(rawDisplayBody)
-                }} />
-              </pre>
+              <RawResponse
+                key={tab.id}
+                text={displayBody}
+                live={loading}
+                matches={showSearch ? searchMatches : noMatches}
+                currentIndex={showSearch ? searchCurrentIndex : -1}
+              />
             )
           ) : (
             <div className="flex items-center justify-center h-full text-[var(--text-muted)] text-xs">
@@ -463,12 +558,16 @@ export function ResponseViewer() {
   );
 }
 
+function initialChainExpansion(results: ChainStepResult[]) {
+  return new Set(results.filter(r => (r.body?.length ?? 0) <= automaticResponseLimit).map(r => r.index));
+}
+
 function ChainResultsView({ results }: { results: ChainStepResult[] }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState<Set<number>>(() => new Set(results.map((_, i) => i)));
+  const [expanded, setExpanded] = useState<Set<number>>(() => initialChainExpansion(results));
 
   useEffect(() => {
-    setExpanded(new Set(results.map((_, i) => i)));
+    setExpanded(initialChainExpansion(results));
   }, [results]);
 
   const toggle = (i: number) => {
@@ -504,15 +603,15 @@ function ChainResultsView({ results }: { results: ChainStepResult[] }) {
             </span>
           </div>
           {expanded.has(r.index) && (
-            <pre className="px-3 py-2 text-[var(--rpccall-json-font-size)] font-[var(--font-mono)] bg-[var(--surface-1)] border-t border-[var(--line-soft)] whitespace-pre-wrap overflow-auto max-h-[300px] leading-relaxed">
+            <div className="bg-[var(--surface-1)] border-t border-[var(--line-soft)] overflow-auto max-h-[300px]">
               {r.error ? (
-                <span className="text-[var(--state-error)]">{r.error}</span>
+                <pre className="px-3 py-2 text-xs whitespace-pre-wrap text-[var(--state-error)]">{r.error}</pre>
               ) : r.body ? (
-                <code dangerouslySetInnerHTML={{ __html: highlightJsonHtml(r.body) }} />
+                <RawResponse text={r.body} live={false} matches={noMatches} currentIndex={-1} />
               ) : (
-                <span className="text-[var(--text-muted)]">{t("chain.empty")}</span>
+                <div className="px-3 py-2 text-xs text-[var(--text-muted)]">{t("chain.empty")}</div>
               )}
-            </pre>
+            </div>
           )}
         </div>
       ))}

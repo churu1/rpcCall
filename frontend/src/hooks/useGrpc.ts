@@ -1,180 +1,84 @@
 import { useCallback, useEffect, useRef } from "react";
+import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/store/app-store";
+import { executeRequest, loadProject, prepareRequest } from "@/lib/request-runner";
+import { evaluateAssertions } from "@/lib/collection-assertions";
+import { findMethod, metadataSource } from "@/lib/request-data";
 import { useEnvStore } from "@/store/env-store";
-import { mergeMetadata } from "@/lib/metadata-profile";
 
 export function useGrpc() {
-  const { activeTabId, tabs, updateTab } = useAppStore();
-  const resolveVariables = useEnvStore((s) => s.resolveVariables);
-  const cleanupRef = useRef<(() => void) | null>(null);
+  const calls = useRef(new Map<string, AbortController>());
+  const { i18n } = useTranslation();
 
   useEffect(() => {
-    return () => {
-      if (cleanupRef.current) {
-        cleanupRef.current();
+    const unsubscribe = useAppStore.subscribe((state, prev) => {
+      if (state.tabs.length === prev.tabs.length && state.tabs[0]?.id === prev.tabs[0]?.id) return;
+      for (const [id, controller] of calls.current) {
+        if (!state.tabs.some(t => t.id === id)) controller.abort();
       }
+    });
+    return () => {
+      unsubscribe();
+      calls.current.forEach(c => c.abort());
     };
   }, []);
 
+  const stop = useCallback(() => {
+    const id = useAppStore.getState().activeTabId;
+    if (id) calls.current.get(id)?.abort();
+  }, []);
+
   const send = useCallback(async () => {
-    const tab = tabs.find((t) => t.id === activeTabId);
-    if (!tab || !tab.method || !tab.projectId) return;
-
-    if (tab.metadataJsonError) {
-      window.dispatchEvent(new CustomEvent("rpccall:metadata-json-error", {
-        detail: { tabId: tab.id, message: tab.metadataJsonError },
-      }));
-      updateTab(tab.id, {
-        isLoading: false,
-        responseBody: `Error: ${tab.metadataJsonError}`,
-        responseMetadata: [],
-        responseTrailers: [],
-        statusCode: "ERROR",
-        elapsedMs: null,
-        timing: null,
-      });
-      return;
-    }
-
+    const { getActiveTab, updateTab } = useAppStore.getState();
+    const tab = getActiveTab();
+    if (!tab?.method || !tab.projectId || calls.current.has(tab.id)) return;
+    const env = useEnvStore.getState().activeEnv;
+    const controller = new AbortController();
+    const { signal } = controller;
+    calls.current.set(tab.id, controller);
     updateTab(tab.id, {
-      isLoading: true,
-      responseBody: "",
-      responseMetadata: [],
-      responseTrailers: [],
-      statusCode: null,
-      elapsedMs: null,
-      timing: null,
+      isLoading: true, responseSource: undefined, responseBody: "", responseMetadata: [], responseTrailers: [],
+      statusCode: null, elapsedMs: null, timing: null, assertionResults: undefined,
     });
-
-    const normalizedAddress = resolveVariables(tab.address).replace(/\s+/g, "");
-    if (normalizedAddress !== tab.address) {
-      updateTab(tab.id, { address: normalizedAddress });
-    }
-
-    let metadata = tab.metadata;
+    let frame = 0;
     try {
-      const profile = await window.go.main.App.GetMetadataProfile(normalizedAddress);
-      if (profile?.enabled) {
-        metadata = mergeMetadata(tab.metadata, profile.metadata.map((m) => ({ ...m, enabled: true })));
-      }
-    } catch { /* ignore profile load errors and send manual metadata */ }
-
-    const resolvedBody = resolveVariables(tab.requestBody);
-
-    const request = {
-      projectId: tab.projectId,
-      address: normalizedAddress,
-      serviceName: tab.method.serviceName,
-      methodName: tab.method.methodName,
-      body: resolvedBody,
-      metadata: metadata
-        .filter((m) => m.enabled && m.key)
-        .map((m) => ({ key: m.key, value: resolveVariables(m.value) })),
-      useTls: tab.useTls,
-      certPath: tab.certPath,
-      keyPath: tab.keyPath,
-      caPath: tab.caPath,
-      timeoutSec: tab.timeoutSec,
-    };
-
-    try {
-      const validationErrors = await window.go.main.App.ValidateRequestBody(request);
-      if (validationErrors && validationErrors.length > 0) {
-        const first = validationErrors[0];
-        const summary = validationErrors.length === 1
-          ? first.message
-          : `${first.message}，另有 ${validationErrors.length - 1} 个错误`;
-        window.dispatchEvent(new CustomEvent("rpccall:request-validation-error", {
-          detail: { tabId: tab.id, message: summary, errors: validationErrors },
+      if (tab.metadataJsonError) {
+        window.dispatchEvent(new CustomEvent("rpccall:metadata-json-error", {
+          detail: { tabId: tab.id, message: tab.metadataJsonError },
         }));
-        updateTab(tab.id, {
-          isLoading: false,
-          responseBody: `Error: 请求参数校验失败\n${validationErrors.map((e) => `Line ${e.line}: ${e.message}`).join("\n")}`,
-          responseMetadata: [],
-          responseTrailers: [],
-          statusCode: "ERROR",
-          elapsedMs: null,
-          timing: null,
-        });
-        return;
+        throw new Error(tab.metadataJsonError);
       }
-      window.dispatchEvent(new CustomEvent("rpccall:request-validation-error", {
-        detail: { tabId: tab.id, message: "", errors: [] },
-      }));
-
-      const methodType = tab.method.methodType;
-
-      if (methodType === "unary") {
-        const resp: GrpcResponse = await window.go.main.App.InvokeUnary(request);
-        updateTab(tab.id, {
-          isLoading: false,
-          responseBody: resp.error ? `Error: ${resp.error}` : resp.body,
-          responseMetadata: resp.headers?.map((h) => ({ ...h, enabled: true })) ?? [],
-          responseTrailers: resp.trailers?.map((t) => ({ ...t, enabled: true })) ?? [],
-          statusCode: resp.statusCode,
-          elapsedMs: resp.elapsedMs,
-          timing: resp.timing ?? null,
+      await loadProject(tab.projectId);
+      const method = findMethod(useAppStore.getState().protoFiles, tab.projectId, tab.method) ?? tab.method;
+      const req = await prepareRequest({ ...tab, method }, env);
+      const messages: string[] = [];
+      const resp = await executeRequest(req, signal, tab.id, msg => {
+        messages.push(msg);
+        if (!frame) frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (!signal.aborted) updateTab(tab.id, { responseBody: messages.join("\n---\n") });
         });
-        window.dispatchEvent(new CustomEvent("rpccall:history-refresh"));
-      } else if (methodType === "client_streaming") {
-        const resp: GrpcResponse = await window.go.main.App.InvokeClientStream(request);
-        updateTab(tab.id, {
-          isLoading: false,
-          responseBody: resp.error ? `Error: ${resp.error}` : resp.body,
-          responseMetadata: resp.headers?.map((h) => ({ ...h, enabled: true })) ?? [],
-          responseTrailers: resp.trailers?.map((t) => ({ ...t, enabled: true })) ?? [],
-          statusCode: resp.statusCode,
-          elapsedMs: resp.elapsedMs,
-          timing: resp.timing ?? null,
-        });
-        window.dispatchEvent(new CustomEvent("rpccall:history-refresh"));
-      } else if (methodType === "server_streaming" || methodType === "bidi_streaming") {
-        let messages: string[] = [];
-
-        const offMessage = window.runtime.EventsOn("stream:message", (msg: string) => {
-          messages.push(msg);
-          updateTab(tab.id, {
-            responseBody: messages.join("\n---\n"),
-          });
-        });
-
-        const offDone = window.runtime.EventsOn("stream:done", (resp: GrpcResponse) => {
-          updateTab(tab.id, {
-            isLoading: false,
-            responseBody: resp.error
-              ? `Error: ${resp.error}`
-              : resp.body || messages.join("\n---\n"),
-            responseMetadata: resp.headers?.map((h) => ({ ...h, enabled: true })) ?? [],
-            responseTrailers: resp.trailers?.map((t) => ({ ...t, enabled: true })) ?? [],
-            statusCode: resp.statusCode,
-            elapsedMs: resp.elapsedMs,
-          });
-          offMessage();
-          offDone();
-          window.dispatchEvent(new CustomEvent("rpccall:history-refresh"));
-        });
-
-        cleanupRef.current = () => {
-          offMessage();
-          offDone();
-        };
-
-        if (methodType === "server_streaming") {
-          await window.go.main.App.InvokeServerStream(request);
-        } else {
-          await window.go.main.App.InvokeBidiStream(request);
-        }
-      }
-    } catch (e: any) {
-      const message = e instanceof Error ? e.message : String(e);
-      updateTab(tab.id, {
-        isLoading: false,
-        responseBody: `Error: ${message}`,
-        statusCode: "ERROR",
       });
-      window.dispatchEvent(new CustomEvent("rpccall:history-refresh"));
+      updateTab(tab.id, {
+        responseSource: metadataSource(req, tab.metadata),
+        responseBody: resp.error ? "Error: " + resp.error : resp.body || messages.join("\n---\n"),
+        responseMetadata: resp.headers?.map(h => ({ ...h, enabled: true })) ?? [],
+        responseTrailers: resp.trailers?.map(t => ({ ...t, enabled: true })) ?? [],
+        statusCode: resp.statusCode, elapsedMs: resp.elapsedMs, timing: resp.timing ?? null,
+        assertionResults: tab.savedRequest?.assertions
+          ? evaluateAssertions(tab.savedRequest.assertions, resp, i18n.language, method.methodType) : undefined,
+      });
+    } catch (e) {
+      updateTab(tab.id, {
+        responseBody: signal.aborted ? i18n.t("rpc.canceled") : "Error: " + (e instanceof Error ? e.message : String(e)),
+        statusCode: signal.aborted ? "Canceled" : "ERROR",
+      });
+    } finally {
+      cancelAnimationFrame(frame);
+      calls.current.delete(tab.id);
+      updateTab(tab.id, { isLoading: false });
     }
-  }, [activeTabId, tabs, updateTab, resolveVariables]);
+  }, [i18n]);
 
-  return { send };
+  return { send, stop };
 }

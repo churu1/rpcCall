@@ -10,6 +10,7 @@ export interface GrpcurlExportParams {
   method: GrpcurlMethod;
   body: string;
   metadata: { key: string; value: string }[];
+  timeoutSec?: number;
   useTls: boolean;
   certPath: string;
   keyPath: string;
@@ -49,6 +50,7 @@ function shellQuote(value: string): string {
 export function buildGrpcurlCommand(params: GrpcurlExportParams): string {
   const { address, method, body, metadata, useTls, certPath, keyPath, caPath } = params;
   const flags: string[] = [];
+  if (params.timeoutSec) flags.push("-max-time", String(params.timeoutSec));
 
   if (!useTls) {
     flags.push("-plaintext");
@@ -67,7 +69,11 @@ export function buildGrpcurlCommand(params: GrpcurlExportParams): string {
     flags.push("-H", shellQuote(`${m.key}: ${m.value}`));
   }
 
-  const minified = minifyBody(body);
+  let minified = minifyBody(body);
+  if (minified && (method.methodType === "client_streaming" || method.methodType === "bidi_streaming")) {
+    const data = JSON.parse(minified);
+    if (Array.isArray(data)) minified = data.map(msg => JSON.stringify(msg)).join("\n");
+  }
   if (minified !== null) {
     flags.push("-d", shellQuote(minified));
   }

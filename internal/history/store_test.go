@@ -18,7 +18,8 @@ func newTestStore(t *testing.T) *Store {
 		_ = db.Close()
 	})
 
-	if err := createTables(db); err != nil {
+	db.SetMaxOpenConns(1)
+	if err := migrateDatabase(db, ":memory:"); err != nil {
 		t.Fatalf("create tables: %v", err)
 	}
 

@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/Input";
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useAppStore } from "@/store/app-store";
 import { useTranslation } from "react-i18next";
@@ -20,6 +21,7 @@ export function TabBar() {
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [justDroppedId, setJustDroppedId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
   const dragCounterRef = useRef(0);
 
   useEffect(() => {
@@ -136,7 +138,7 @@ export function TabBar() {
         {tabs.map((tab, index) => (
           <div
             key={tab.id}
-            draggable
+            draggable={renaming !== tab.id}
             onDragStart={(e) => handleDragStart(e, index)}
             onDragEnd={handleDragEnd}
             onDragOver={handleDragOver}
@@ -160,7 +162,22 @@ export function TabBar() {
             {dragOverIndex === index && dragIndex !== null && dragIndex !== index && (
               <div className="absolute left-0 top-1 bottom-1 w-0.5 bg-[var(--state-info)] rounded-full" />
             )}
-            <span className="truncate">{tab.title}</span>
+            {renaming === tab.id ? (
+              <Input dense autoFocus defaultValue={tab.title} aria-label={t("rpc.rename")}
+                className="w-[145px]" onFocus={e => e.target.select()}
+                onBlur={e => {
+                  const title = e.target.value.trim();
+                  if (title) useAppStore.getState().updateTab(tab.id, { title });
+                  setRenaming(null);
+                }}
+                onKeyDown={e => {
+                  e.stopPropagation();
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
+                  if (e.key === "Escape") { e.currentTarget.value = tab.title; e.currentTarget.blur(); }
+                }} />
+            ) : (
+              <span className="truncate" onDoubleClick={() => setRenaming(tab.id)}>{tab.title}</span>
+            )}
             {tab.isDirty && tab.collectionRequestId !== undefined && (
               <span className="text-amber-500 text-[10px] leading-none shrink-0" title={t("tab.unsavedTitle")}>●</span>
             )}
@@ -188,6 +205,10 @@ export function TabBar() {
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
+          <button className="w-full text-left px-3 py-1.5 hover:bg-[var(--surface-2)] text-[var(--text-normal)]"
+            onClick={() => { setRenaming(contextMenu.tabId); setContextMenu(null); }}>
+            {t("rpc.rename")}
+          </button>
           <button
             className="w-full text-left px-3 py-1.5 hover:bg-[var(--surface-2)] text-[var(--text-normal)]"
             onClick={() => closeTab(contextMenu.tabId)}

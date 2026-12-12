@@ -1,10 +1,13 @@
 import { useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore, type MethodType } from "@/store/app-store";
+import { useEnvStore } from "@/store/env-store";
+import { effectiveAddress } from "@/lib/request-data";
+import { prepareRequest } from "@/lib/request-runner";
 import { useGrpc } from "@/hooks/useGrpc";
 import { useAddressTls } from "@/hooks/useAddressTls";
 import { cn } from "@/lib/utils";
-import { Play, Loader2, Bookmark, ChevronDown, Trash2, Pencil, Check, X, Save, Shield, ShieldOff, FileKey, FolderOpen, Star } from "lucide-react";
+import { Play, Square, Eye, Bookmark, ChevronDown, Trash2, Pencil, Check, X, Save, Shield, ShieldOff, FileKey, FolderOpen, Star } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { Input } from "@/components/ui/Input";
@@ -33,37 +36,23 @@ const methodTypeI18nKeys: Record<MethodType, string> = {
 export function AddressBar() {
   const { t } = useTranslation();
   const { activeTabId, tabs, updateTab, defaultAddress, setDefaultAddress, clearDefaultAddress } = useAppStore();
-  const { send } = useGrpc();
+  const { send, stop } = useGrpc();
   const tab = tabs.find((tabItem) => tabItem.id === activeTabId);
 
-  const { saveTlsSettings, loadTlsSettingsNow } = useAddressTls(
-    tab?.id,
-    tab?.address ?? "",
-    {
-      useTls: tab?.useTls ?? false,
-      certPath: tab?.certPath ?? "",
-      keyPath: tab?.keyPath ?? "",
-      caPath: tab?.caPath ?? "",
-    },
-    updateTab,
-  );
-
-  const applyTlsUpdate = (updates: {
-    useTls?: boolean;
-    certPath?: string;
-    keyPath?: string;
-    caPath?: string;
-  }) => {
-    if (!tab) return;
-    const next = {
-      useTls: updates.useTls ?? tab.useTls,
-      certPath: updates.certPath ?? tab.certPath,
-      keyPath: updates.keyPath ?? tab.keyPath,
-      caPath: updates.caPath ?? tab.caPath,
-    };
-    updateTab(tab.id, next);
-    void saveTlsSettings(next);
+  const env = useEnvStore(s => s.activeEnv);
+  const target = effectiveAddress(tab?.address ?? "", env);
+  const [preview, setPreview] = useState<GrpcRequest | string | null>(null);
+  const [tlsError, setTlsError] = useState("");
+  const saveTls = useAddressTls(tab, target);
+  const applyTlsUpdate = (changes: Parameters<typeof saveTls>[0]) => {
+    setTlsError("");
+    void saveTls(changes).catch(e => setTlsError(String(e)));
   };
+  useEffect(() => {
+    setPreview(null);
+    setShowTls(false);
+    setTlsError("");
+  }, [tab?.id, target, env]);
 
   const [showDropdown, setShowDropdown] = useState(false);
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
@@ -135,7 +124,6 @@ export function AddressBar() {
 
   const handleSelectAddress = (addr: SavedAddress) => {
     updateTab(tab.id, { address: addr.address });
-    void loadTlsSettingsNow(addr.address);
     setShowDropdown(false);
   };
 
@@ -184,6 +172,7 @@ export function AddressBar() {
   };
 
   return (
+    <>
     <div className="flex items-center gap-2 px-3 py-2 border-b border-[var(--line-soft)] bg-[var(--surface-1)]">
       {methodLabel && (
         <span
@@ -397,6 +386,7 @@ export function AddressBar() {
 
       <div className="relative" ref={tlsRef}>
         <button
+          disabled={!target || target.includes("{{") || tab.tlsAddress !== target}
           onClick={() => setShowTls(!showTls)}
           className={cn(
             "p-1.5 rounded-md transition-colors shrink-0",
@@ -442,6 +432,13 @@ export function AddressBar() {
         )}
       </div>
 
+      <IconButton size="sm" title={t("rpc.preview")} disabled={!tab.method}
+        onClick={async () => {
+          try { setPreview(await prepareRequest(tab)); }
+          catch (e) { setPreview(String(e)); }
+        }}>
+        <Eye size={15} />
+      </IconButton>
       <Button
         className={cn(
           "flex items-center gap-1.5 px-4 py-1.5 rounded-md text-sm font-medium transition-colors shrink-0 h-8",
@@ -450,13 +447,13 @@ export function AddressBar() {
             : "bg-[var(--state-info)] hover:bg-[var(--state-info)]/80 text-white",
           !tab.method && "opacity-50 cursor-not-allowed"
         )}
-        disabled={!tab.method || tab.isLoading}
-        onClick={send}
+        disabled={!tab.method && !tab.isLoading}
+        onClick={tab.isLoading ? stop : send}
       >
         {tab.isLoading ? (
           <>
-            <Loader2 size={14} className="animate-spin" />
-            {t("addressBar.sending")}
+            <Square size={14} />
+            {t("rpc.stop")}
           </>
         ) : (
           <>
@@ -466,6 +463,39 @@ export function AddressBar() {
         )}
       </Button>
     </div>
+    {(tab.address.includes("{{") || env?.isProduction || tlsError) && (
+      <div className="px-3 py-1 text-[11px] truncate border-b border-[var(--line-soft)] bg-[var(--surface-1)]"
+        style={{ color: env?.isProduction || tlsError || target.includes("{{") ? "var(--state-error)" : "var(--text-muted)" }}>
+        {env?.isProduction && <strong>{t("rpc.production")} · </strong>}
+        {t("rpc.target")} <span className="font-mono select-text">{target}</span> {tlsError}
+      </div>
+    )}
+    {preview && (
+      <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center" onClick={() => setPreview(null)}
+        onKeyDown={e => { if (e.key === "Escape") setPreview(null); }}>
+        <section role="dialog" aria-label={t("rpc.preview")} onClick={e => e.stopPropagation()}
+          className="bg-[var(--surface-0)] text-[var(--text-normal)] w-[640px] max-w-[90vw] max-h-[80vh] rounded-lg border border-[var(--line-soft)] flex flex-col">
+          <header className="flex items-center justify-between p-3 text-sm border-b border-[var(--line-soft)]">
+            {t("rpc.preview")}
+            <IconButton autoFocus size="sm" onClick={() => setPreview(null)}><X size={14} /></IconButton>
+          </header>
+          <div className="overflow-auto select-text p-4 text-xs break-all">
+            {typeof preview === "string" ? <p className="text-[var(--state-error)]">{preview}</p> : <>
+              <p className="font-mono font-semibold" style={{ color: preview.isProduction ? "var(--state-error)" : undefined }}>
+                {preview.address} · {preview.serviceName}/{preview.methodName}
+              </p>
+              <p className="mt-1">{preview.useTls ? t("tls.tlsEnabled") : t("tls.tlsDisabled")} · {preview.timeoutSec} s</p>
+              {preview.useTls && <p>{[preview.caPath, preview.certPath, preview.keyPath].filter(Boolean).join(" · ")}</p>}
+              <h4 className="mt-4 mb-1 text-[var(--text-muted)]">Metadata ({preview.metadata.length})</h4>
+              {preview.metadata.map((entry,i) => <div key={i} className="font-mono whitespace-pre-wrap">{entry.key}: {entry.value}</div>)}
+              <h4 className="mt-4 mb-1 text-[var(--text-muted)]">{t("panels.requestBody")}</h4>
+              <pre className="font-mono whitespace-pre-wrap">{preview.body}</pre>
+            </>}
+          </div>
+        </section>
+      </div>
+    )}
+    </>
   );
 }
 

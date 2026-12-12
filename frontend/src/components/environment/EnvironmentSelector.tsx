@@ -29,6 +29,9 @@ export function EnvironmentSelector({ onManage }: Props) {
   return (
     <div ref={ref} className="relative">
       <button
+        style={activeEnv?.isProduction
+          ? { borderColor: "var(--state-error)", color: "var(--state-error)", fontWeight: 700 }
+          : { borderColor: activeEnv?.color || undefined, color: activeEnv?.color || undefined }}
         onClick={() => setOpen(!open)}
         className={cn(
           "h-7 min-w-[96px] max-w-[140px] px-2 rounded-md border border-[var(--line-soft)] bg-[var(--surface-0)]",
@@ -37,6 +40,7 @@ export function EnvironmentSelector({ onManage }: Props) {
         )}
       >
         <Globe size={12} className="shrink-0" />
+        {activeEnv?.isProduction && <span>{t("rpc.prod")}</span>}
         <span className="min-w-0 flex-1 truncate text-left leading-none">
           {activeEnv ? activeEnv.name : t("environment.noEnv")}
         </span>
@@ -57,7 +61,7 @@ export function EnvironmentSelector({ onManage }: Props) {
               onClick={() => { setActive(env.id); setOpen(false); }}
               className={`w-full text-left px-3 py-1.5 text-xs hover:bg-[var(--surface-2)] ${env.isActive ? "text-[var(--state-info)] font-medium" : "text-[var(--text-normal)]"}`}
             >
-              {env.name}
+              <span style={{ color: env.isProduction ? "var(--state-error)" : env.color }}>● {env.isProduction && t("rpc.prod")} </span>{env.name}
               <span className="ml-1 text-[var(--text-muted)]">
                 ({Object.keys(env.variables ?? {}).length} {t("environment.vars")})
               </span>

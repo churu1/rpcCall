@@ -1,6 +1,7 @@
 package grpc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/golang/protobuf/proto"
 	"github.com/jhump/protoreflect/desc"
 	"github.com/jhump/protoreflect/dynamic"
 	"github.com/jhump/protoreflect/dynamic/grpcdynamic"
@@ -55,14 +57,14 @@ func (c *Caller) findMethodDescriptor(projectID, serviceName, methodName string)
 	}
 
 	if c.reflection != nil {
-		if svcDesc := c.reflection.GetServiceDescriptor(serviceName); svcDesc != nil {
+		if svcDesc := c.reflection.GetServiceDescriptor(projectID, serviceName); svcDesc != nil {
 			for _, md := range svcDesc.GetMethods() {
 				if md.GetName() == methodName {
 					return md, nil
 				}
 			}
 		}
-		for _, svcDesc := range c.reflection.GetAllServiceDescriptors() {
+		for _, svcDesc := range c.reflection.GetAllServiceDescriptors(projectID) {
 			if svcDesc.GetName() != serviceName && svcDesc.GetFullyQualifiedName() != serviceName {
 				continue
 			}
@@ -88,15 +90,18 @@ func (c *Caller) dynamicCodec(projectID string, methodDesc *desc.MethodDescripto
 		unique = appendUniqueFile(unique, seen, methodDesc.GetFile())
 	}
 	if c.reflection != nil {
-		for _, svc := range c.reflection.GetAllServiceDescriptors() {
+		for _, svc := range c.reflection.GetAllServiceDescriptors(projectID) {
 			unique = appendUniqueFile(unique, seen, svc.GetFile())
 		}
 	}
 	return newDynamicJSONCodec(unique)
 }
 
-func dialWithConfig(address string, req models.GrpcRequest) (*grpc.ClientConn, error) {
-	address = strings.Join(strings.Fields(address), "")
+func dialWithConfig(ctx context.Context, req models.GrpcRequest) (*grpc.ClientConn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	address := strings.Join(strings.Fields(req.Address), "")
 	tlsCfg := TLSConfig{
 		UseTLS:   req.UseTLS,
 		CertPath: req.CertPath,
@@ -107,7 +112,7 @@ func dialWithConfig(address string, req models.GrpcRequest) (*grpc.ClientConn, e
 	if err != nil {
 		return nil, fmt.Errorf("TLS configuration error: %w", err)
 	}
-	conn, err := grpc.Dial(address, opts...)
+	conn, err := grpc.DialContext(ctx, address, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to %s: %w", address, err)
 	}
@@ -124,7 +129,7 @@ func getTimeout(req models.GrpcRequest) time.Duration {
 func buildOutgoingMetadata(entries []models.MetadataEntry) metadata.MD {
 	md := metadata.MD{}
 	for _, e := range entries {
-		if e.Key != "" && e.Value != "" {
+		if e.Key != "" {
 			md.Append(e.Key, e.Value)
 		}
 	}
@@ -141,14 +146,27 @@ func mdToEntries(md metadata.MD) []models.MetadataEntry {
 	return entries
 }
 
+func requestContext(parent context.Context, req models.GrpcRequest) (context.Context, context.CancelFunc) {
+	if len(req.Metadata) > 0 {
+		parent = metadata.NewOutgoingContext(parent, buildOutgoingMetadata(req.Metadata))
+	}
+	return context.WithTimeout(parent, getTimeout(req))
+}
+
 func (c *Caller) InvokeUnary(req models.GrpcRequest) (*models.GrpcResponse, error) {
+	return c.InvokeUnaryContext(context.Background(), req)
+}
+
+func (c *Caller) InvokeUnaryContext(parent context.Context, req models.GrpcRequest) (*models.GrpcResponse, error) {
+	ctx, cancel := requestContext(parent, req)
+	defer cancel()
 	methodDesc, err := c.findMethodDescriptor(req.ProjectID, req.ServiceName, req.MethodName)
 	if err != nil {
 		return nil, err
 	}
 
 	t0 := time.Now()
-	conn, err := dialWithConfig(req.Address, req)
+	conn, err := dialWithConfig(ctx, req)
 	tConnect := time.Since(t0)
 	if err != nil {
 		return nil, err
@@ -162,13 +180,6 @@ func (c *Caller) InvokeUnary(req models.GrpcRequest) (*models.GrpcResponse, erro
 		return nil, fmt.Errorf("invalid request JSON: %w", err)
 	}
 	tSerialize := time.Since(tSerStart)
-
-	ctx := context.Background()
-	if len(req.Metadata) > 0 {
-		ctx = metadata.NewOutgoingContext(ctx, buildOutgoingMetadata(req.Metadata))
-	}
-	ctx, cancel := context.WithTimeout(ctx, getTimeout(req))
-	defer cancel()
 
 	stub := grpcdynamic.NewStubWithMessageFactory(conn, codec.factory)
 
@@ -202,7 +213,7 @@ func (c *Caller) InvokeUnary(req models.GrpcRequest) (*models.GrpcResponse, erro
 		}, nil
 	}
 
-	respJSON, marshalErr := codec.marshal(resp.(*dynamic.Message))
+	respJSON, marshalErr := codec.marshal(resp)
 	if marshalErr != nil {
 		return nil, fmt.Errorf("failed to marshal response: %w", marshalErr)
 	}
@@ -217,265 +228,211 @@ func (c *Caller) InvokeUnary(req models.GrpcRequest) (*models.GrpcResponse, erro
 	}, nil
 }
 
-func (c *Caller) InvokeServerStream(req models.GrpcRequest, onMessage func(string), onDone func(models.GrpcResponse)) error {
-	methodDesc, err := c.findMethodDescriptor(req.ProjectID, req.ServiceName, req.MethodName)
-	if err != nil {
-		return err
-	}
-
-	conn, err := dialWithConfig(req.Address, req)
-	if err != nil {
-		return err
-	}
-
-	codec := c.dynamicCodec(req.ProjectID, methodDesc)
-	reqMsg := codec.newMessage(methodDesc.GetInputType())
-	if err := codec.unmarshal(reqMsg, []byte(req.Body)); err != nil {
-		conn.Close()
-		return fmt.Errorf("invalid request JSON: %w", err)
-	}
-
-	ctx := context.Background()
-	if len(req.Metadata) > 0 {
-		ctx = metadata.NewOutgoingContext(ctx, buildOutgoingMetadata(req.Metadata))
-	}
-	if req.TimeoutSec > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, getTimeout(req))
-		_ = cancel
-	}
-
-	stub := grpcdynamic.NewStubWithMessageFactory(conn, codec.factory)
-
-	go func() {
-		defer conn.Close()
-		start := time.Now()
-
-		stream, err := stub.InvokeRpcServerStream(ctx, methodDesc, reqMsg)
-		if err != nil {
-			st, _ := status.FromError(err)
-			onDone(models.GrpcResponse{
-				StatusCode: st.Code().String(),
-				ElapsedMs:  time.Since(start).Milliseconds(),
-				Error:      st.Message(),
-			})
-			return
+// Parse the complete batch first. A malformed item must not silently disappear
+// or allow earlier messages to reach a server before reporting the error.
+func streamMessages(ctx context.Context, codec dynamicJSONCodec, md *desc.MethodDescriptor, body string) ([]*dynamic.Message, error) {
+	raw := bytes.TrimSpace([]byte(body))
+	var items []json.RawMessage
+	if md.IsClientStreaming() && len(raw) > 0 && raw[0] == '[' {
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return nil, fmt.Errorf("invalid stream JSON: %w", err)
 		}
-
-		var allMessages []string
-		for {
-			resp, err := stream.RecvMsg()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				st, _ := status.FromError(err)
-				headers, _ := stream.Header()
-				onDone(models.GrpcResponse{
-					Body:       strings.Join(allMessages, "\n---\n"),
-					Headers:    mdToEntries(headers),
-					Trailers:   mdToEntries(stream.Trailer()),
-					StatusCode: st.Code().String(),
-					ElapsedMs:  time.Since(start).Milliseconds(),
-					Error:      st.Message(),
-				})
-				return
-			}
-			jsonBytes, marshalErr := codec.marshal(resp.(*dynamic.Message))
-			if marshalErr != nil {
-				onMessage(fmt.Sprintf(`{"error":"marshal failed: %s"}`, marshalErr.Error()))
-				continue
-			}
-			msgStr := string(jsonBytes)
-			allMessages = append(allMessages, msgStr)
-			onMessage(msgStr)
+		if len(items) == 0 {
+			return nil, fmt.Errorf("stream requires at least one message")
 		}
+	} else {
+		items = []json.RawMessage{raw}
+	}
+	messages := make([]*dynamic.Message, len(items))
+	for i, data := range items {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if md.IsClientStreaming() && bytes.Equal(data, []byte("null")) {
+			return nil, fmt.Errorf("invalid message [%d]: null", i)
+		}
+		messages[i] = codec.newMessage(md.GetInputType())
+		if err := codec.unmarshal(messages[i], data); err != nil {
+			return nil, fmt.Errorf("invalid message [%d]: %w", i, err)
+		}
+	}
+	return messages, nil
+}
 
-		headers, _ := stream.Header()
-		onDone(models.GrpcResponse{
-			Body:       strings.Join(allMessages, "\n---\n"),
-			Headers:    mdToEntries(headers),
-			Trailers:   mdToEntries(stream.Trailer()),
-			StatusCode: "OK",
-			ElapsedMs:  time.Since(start).Milliseconds(),
-		})
-	}()
-
-	return nil
+func streamResult(start time.Time, err error) models.GrpcResponse {
+	r := models.GrpcResponse{StatusCode: "OK", ElapsedMs: time.Since(start).Milliseconds()}
+	if err != nil {
+		st := status.Convert(err)
+		if err == context.Canceled || err == context.DeadlineExceeded {
+			st = status.FromContextError(err)
+		}
+		r.StatusCode, r.Error = st.Code().String(), st.Message()
+	}
+	return r
 }
 
 func (c *Caller) InvokeClientStream(req models.GrpcRequest) (*models.GrpcResponse, error) {
-	methodDesc, err := c.findMethodDescriptor(req.ProjectID, req.ServiceName, req.MethodName)
+	return c.InvokeClientStreamContext(context.Background(), req)
+}
+
+func (c *Caller) InvokeClientStreamContext(parent context.Context, req models.GrpcRequest) (*models.GrpcResponse, error) {
+	start := time.Now()
+	ctx, cancel := requestContext(parent, req)
+	defer cancel()
+	md, err := c.findMethodDescriptor(req.ProjectID, req.ServiceName, req.MethodName)
 	if err != nil {
 		return nil, err
 	}
-
-	conn, err := dialWithConfig(req.Address, req)
+	codec := c.dynamicCodec(req.ProjectID, md)
+	messages, err := streamMessages(ctx, codec, md, req.Body)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := dialWithConfig(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-
-	ctx := context.Background()
-	if len(req.Metadata) > 0 {
-		ctx = metadata.NewOutgoingContext(ctx, buildOutgoingMetadata(req.Metadata))
-	}
-	ctx, cancel := context.WithTimeout(ctx, getTimeout(req))
-	defer cancel()
-
-	codec := c.dynamicCodec(req.ProjectID, methodDesc)
 	stub := grpcdynamic.NewStubWithMessageFactory(conn, codec.factory)
-
-	stream, err := stub.InvokeRpcClientStream(ctx, methodDesc)
+	stream, err := stub.InvokeRpcClientStream(ctx, md)
 	if err != nil {
-		return nil, fmt.Errorf("failed to start client stream: %w", err)
+		r := streamResult(start, err)
+		return &r, nil
 	}
 
-	var messages []json.RawMessage
-	if err := json.Unmarshal([]byte(req.Body), &messages); err != nil {
-		msg := codec.newMessage(methodDesc.GetInputType())
-		if err := codec.unmarshal(msg, []byte(req.Body)); err != nil {
-			return nil, fmt.Errorf("invalid request JSON: %w", err)
-		}
-		if err := stream.SendMsg(msg); err != nil {
-			return nil, fmt.Errorf("failed to send message: %w", err)
-		}
-	} else {
-		for _, rawMsg := range messages {
-			msg := codec.newMessage(methodDesc.GetInputType())
-			if err := codec.unmarshal(msg, rawMsg); err != nil {
-				return nil, fmt.Errorf("invalid message in array: %w", err)
-			}
-			if err := stream.SendMsg(msg); err != nil {
-				return nil, fmt.Errorf("failed to send message: %w", err)
-			}
+	for _, msg := range messages {
+		if err := stream.SendMsg(msg); err == io.EOF {
+			// CloseAndReceive returns the actual server status.
+			break
+		} else if err != nil {
+			r := streamResult(start, err)
+			return &r, nil
 		}
 	}
-
-	start := time.Now()
 	resp, err := stream.CloseAndReceive()
-	elapsed := time.Since(start).Milliseconds()
-
-	if err != nil {
-		st, _ := status.FromError(err)
-		headers, _ := stream.Header()
-		return &models.GrpcResponse{
-			Headers:    mdToEntries(headers),
-			Trailers:   mdToEntries(stream.Trailer()),
-			StatusCode: st.Code().String(),
-			ElapsedMs:  elapsed,
-			Error:      st.Message(),
-		}, nil
-	}
-
-	respJSON, marshalErr := codec.marshal(resp.(*dynamic.Message))
-	if marshalErr != nil {
-		return nil, fmt.Errorf("failed to marshal response: %w", marshalErr)
-	}
+	r := streamResult(start, err)
 	headers, _ := stream.Header()
+	r.Headers, r.Trailers = mdToEntries(headers), mdToEntries(stream.Trailer())
+	if err == nil {
+		data, err := codec.marshal(resp)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal response: %w", err)
+		}
+		r.Body = string(data)
+	}
+	return &r, nil
+}
 
-	return &models.GrpcResponse{
-		Body:       string(respJSON),
-		Headers:    mdToEntries(headers),
-		Trailers:   mdToEntries(stream.Trailer()),
-		StatusCode: "OK",
-		ElapsedMs:  elapsed,
-	}, nil
+func (c *Caller) InvokeServerStream(req models.GrpcRequest, onMessage func(string), onDone func(models.GrpcResponse)) error {
+	return c.InvokeServerStreamContext(context.Background(), req, onMessage, onDone)
+}
+
+func (c *Caller) InvokeServerStreamContext(ctx context.Context, req models.GrpcRequest, onMessage func(string), onDone func(models.GrpcResponse)) error {
+	return c.invokeStream(ctx, req, false, onMessage, onDone)
 }
 
 func (c *Caller) InvokeBidiStream(req models.GrpcRequest, onMessage func(string), onDone func(models.GrpcResponse)) error {
-	methodDesc, err := c.findMethodDescriptor(req.ProjectID, req.ServiceName, req.MethodName)
+	return c.InvokeBidiStreamContext(context.Background(), req, onMessage, onDone)
+}
+
+func (c *Caller) InvokeBidiStreamContext(ctx context.Context, req models.GrpcRequest, onMessage func(string), onDone func(models.GrpcResponse)) error {
+	return c.invokeStream(ctx, req, true, onMessage, onDone)
+}
+
+type responseStream interface {
+	RecvMsg() (proto.Message, error)
+	Header() (metadata.MD, error)
+	Trailer() metadata.MD
+}
+
+func (c *Caller) invokeStream(parent context.Context, req models.GrpcRequest, bidi bool, onMessage func(string), onDone func(models.GrpcResponse)) error {
+	start := time.Now()
+	md, err := c.findMethodDescriptor(req.ProjectID, req.ServiceName, req.MethodName)
 	if err != nil {
 		return err
 	}
-
-	conn, err := dialWithConfig(req.Address, req)
+	ctx, cancel := requestContext(parent, req)
+	codec := c.dynamicCodec(req.ProjectID, md)
+	messages, err := streamMessages(ctx, codec, md, req.Body)
 	if err != nil {
+		cancel()
 		return err
 	}
-
-	ctx := context.Background()
-	if len(req.Metadata) > 0 {
-		ctx = metadata.NewOutgoingContext(ctx, buildOutgoingMetadata(req.Metadata))
+	conn, err := dialWithConfig(ctx, req)
+	if err != nil {
+		cancel()
+		return err
 	}
-	if req.TimeoutSec > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, getTimeout(req))
-		_ = cancel
-	}
-
-	codec := c.dynamicCodec(req.ProjectID, methodDesc)
 	stub := grpcdynamic.NewStubWithMessageFactory(conn, codec.factory)
-
 	go func() {
 		defer conn.Close()
-		start := time.Now()
-
-		stream, err := stub.InvokeRpcBidiStream(ctx, methodDesc)
-		if err != nil {
-			st, _ := status.FromError(err)
-			onDone(models.GrpcResponse{
-				StatusCode: st.Code().String(),
-				ElapsedMs:  time.Since(start).Milliseconds(),
-				Error:      st.Message(),
-			})
+		defer cancel()
+		if !bidi {
+			stream, err := stub.InvokeRpcServerStream(ctx, md, messages[0])
+			if err != nil {
+				onDone(streamResult(start, err))
+				return
+			}
+			onDone(receiveStream(start, codec, stream, onMessage))
 			return
 		}
 
-		var messages []json.RawMessage
-		if err := json.Unmarshal([]byte(req.Body), &messages); err != nil {
-			msg := codec.newMessage(methodDesc.GetInputType())
-			if jsonErr := codec.unmarshal(msg, []byte(req.Body)); jsonErr == nil {
-				stream.SendMsg(msg)
-			}
-		} else {
-			for _, rawMsg := range messages {
-				msg := codec.newMessage(methodDesc.GetInputType())
-				if jsonErr := codec.unmarshal(msg, rawMsg); jsonErr == nil {
-					stream.SendMsg(msg)
+		stream, err := stub.InvokeRpcBidiStream(ctx, md)
+		if err != nil {
+			onDone(streamResult(start, err))
+			return
+		}
+		// Read while writing, otherwise both peers can exhaust their HTTP/2
+		// flow-control windows. Cancel and join the sender on any receive exit.
+		sent := make(chan error, 1)
+		go func() {
+			for _, msg := range messages {
+				if err := stream.SendMsg(msg); err != nil {
+					sent <- err
+					if err != io.EOF {
+						cancel()
+					}
+					return
 				}
 			}
+			sent <- stream.CloseSend()
+		}()
+		r := receiveStream(start, codec, stream, onMessage)
+		cancel()
+		if err := <-sent; err != nil && err != io.EOF && r.StatusCode == "Canceled" && parent.Err() == nil {
+			sendFailure := streamResult(start, err)
+			r.StatusCode, r.Error = sendFailure.StatusCode, sendFailure.Error
 		}
-		stream.CloseSend()
-
-		var allMessages []string
-		for {
-			resp, err := stream.RecvMsg()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				st, _ := status.FromError(err)
-				headers, _ := stream.Header()
-				onDone(models.GrpcResponse{
-					Body:       strings.Join(allMessages, "\n---\n"),
-					Headers:    mdToEntries(headers),
-					Trailers:   mdToEntries(stream.Trailer()),
-					StatusCode: st.Code().String(),
-					ElapsedMs:  time.Since(start).Milliseconds(),
-					Error:      st.Message(),
-				})
-				return
-			}
-			jsonBytes, marshalErr := codec.marshal(resp.(*dynamic.Message))
-			if marshalErr != nil {
-				onMessage(fmt.Sprintf(`{"error":"marshal failed: %s"}`, marshalErr.Error()))
-				continue
-			}
-			msgStr := string(jsonBytes)
-			allMessages = append(allMessages, msgStr)
-			onMessage(msgStr)
-		}
-
-		headers, _ := stream.Header()
-		onDone(models.GrpcResponse{
-			Body:       strings.Join(allMessages, "\n---\n"),
-			Headers:    mdToEntries(headers),
-			Trailers:   mdToEntries(stream.Trailer()),
-			StatusCode: "OK",
-			ElapsedMs:  time.Since(start).Milliseconds(),
-		})
+		onDone(r)
 	}()
-
 	return nil
+}
+
+func receiveStream(start time.Time, codec dynamicJSONCodec, stream responseStream, onMessage func(string)) models.GrpcResponse {
+	var body strings.Builder
+	var err error
+	for {
+		var msg proto.Message
+		msg, err = stream.RecvMsg()
+		if err != nil {
+			if err == io.EOF {
+				err = nil
+			}
+			break
+		}
+		var data []byte
+		data, err = codec.marshal(msg)
+		if err != nil {
+			break
+		}
+		if body.Len() > 0 {
+			body.WriteString("\n---\n")
+		}
+		body.Write(data)
+		onMessage(string(data))
+	}
+	r := streamResult(start, err)
+	headers, _ := stream.Header()
+	r.Body, r.Headers, r.Trailers = body.String(), mdToEntries(headers), mdToEntries(stream.Trailer())
+	return r
 }
