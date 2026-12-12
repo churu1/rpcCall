@@ -27,6 +27,25 @@
     "copied": "Copied",
     "copyFail": "Could not copy. Select the path manually."
   },
+  "historyFilter": {
+    "filter": "Filter history",
+    "allProjects": "All projects",
+    "unknown": "Unassigned",
+    "project": "Project",
+    "status": "Status",
+    "allStatuses": "All statuses",
+    "ok": "Successful",
+    "failed": "Failed",
+    "minMs": "Minimum duration (ms)",
+    "current": "Current method only",
+    "reset": "Reset filters",
+    "remove": "Delete history entry",
+    "clearResults": "Delete matches",
+    "review": "Delete these {{count}} history entries? This cannot be undone.",
+    "reviewFiltered": "Delete only the {{count}} matching entries. All other entries are kept. This cannot be undone.",
+    "missing": "Entry no longer available. Refresh history.",
+    "done": "Done"
+  },
   "app": {
     "title": "RpcCall"
   },

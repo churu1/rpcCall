@@ -397,6 +397,7 @@ interface Window {
         SelectDecodeFile: () => Promise<string>;
         GetHistory: (limit: number) => Promise<any[]>;
         GetHistoryDetail: (id: number) => Promise<any>;
+        DeleteHistoryEntries: (ids: number[]) => Promise<void>;
         DeleteHistory: (id: number) => Promise<void>;
         ClearHistory: () => Promise<void>;
         SaveAddress: (name: string, address: string) => Promise<{ id: number; name: string; address: string; createdAt: string } | null>;

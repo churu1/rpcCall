@@ -27,6 +27,25 @@
     "copied": "已复制",
     "copyFail": "无法复制，请手动选择路径。"
   },
+  "historyFilter": {
+    "filter": "筛选历史",
+    "allProjects": "全部项目",
+    "unknown": "未关联项目",
+    "project": "项目",
+    "status": "状态",
+    "allStatuses": "全部状态",
+    "ok": "成功",
+    "failed": "失败",
+    "minMs": "最小耗时 (ms)",
+    "current": "只看当前方法",
+    "reset": "清除筛选",
+    "remove": "删除历史记录",
+    "clearResults": "删除筛选结果",
+    "review": "确定删除这 {{count}} 条历史记录？此操作无法撤销。",
+    "reviewFiltered": "只删除本次筛选命中的 {{count}} 条记录，其他记录会保留。此操作无法撤销。",
+    "missing": "该条历史记录已不存在，请刷新。",
+    "done": "完成"
+  },
   "app": {
     "title": "RpcCall"
   },

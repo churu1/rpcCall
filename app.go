@@ -376,6 +376,13 @@ func (a *App) DeleteHistory(id int64) error {
 	return a.history.Delete(id)
 }
 
+func (a *App) DeleteHistoryEntries(ids []int64) error {
+	if a.history == nil {
+		return fmt.Errorf("history unavailable")
+	}
+	return a.history.DeleteHistoryEntries(ids)
+}
+
 func (a *App) ClearHistory() error {
 	if a.history == nil {
 		return nil

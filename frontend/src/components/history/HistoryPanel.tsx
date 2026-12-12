@@ -1,5 +1,5 @@
 import { replayMethod } from "@/lib/request-runner";
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/store/app-store";
 import { cn } from "@/lib/utils";
@@ -10,32 +10,17 @@ import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { HISTORY_LIST_LIMIT } from "@/lib/history-limits";
 
+import { matchesHistory, noFilters, type HistoryEntry } from "@/lib/history-filter";
+import { findMethod } from "@/lib/request-data";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { HistoryFilterMenu } from "./HistoryFilterMenu";
+
 const INITIAL_VISIBLE_COUNT = 100;
 const VISIBLE_STEP = 100;
 
-interface HistoryEntry {
-  id: number;
-  timestamp: string;
-  address: string;
-  serviceName: string;
-  methodName: string;
-  statusCode: string;
-  elapsedMs: number;
-  error?: string;
-}
-
-interface HistoryDetail {
-  projectId: string;
+export interface HistoryDetail extends HistoryEntry {
   methodType: string;
   timeoutSec: number;
-  id: number;
-  timestamp: string;
-  address: string;
-  serviceName: string;
-  methodName: string;
-  statusCode: string;
-  elapsedMs: number;
-  error?: string;
   requestBody: string;
   requestMetadata: { key: string; value: string }[];
   responseBody: string;
@@ -49,7 +34,23 @@ interface HistoryDetail {
 
 export function HistoryPanel() {
   const { t } = useTranslation();
-  const { addTab, updateTab, setActiveProjectId } = useAppStore();
+  const { addTab, updateTab, setActiveProjectId } = useAppStore.getState();
+  const projects = useAppStore(s => s.protoProjects);
+  const projectNames = useMemo(() => new Map(projects.map(p => [p.id,p.name])), [projects]);
+  const projectId = useAppStore(s => s.getActiveTab()?.projectId);
+  const method = useAppStore(s => s.getActiveTab()?.method);
+  const files = useAppStore(s => s.protoFiles);
+  const current = useMemo(() => {
+    if (!method || !projectId) return null;
+    const short = method.serviceName.split(".").pop()!;
+    const resolved = findMethod(files, projectId, { serviceName:short, methodName:method.methodName });
+    const legacyName = resolved?.serviceName === method.serviceName ? short : undefined;
+    return { ...method, projectId, legacyName };
+  }, [files, projectId, method]);
+  const [filters, setFilters] = useState(noFilters);
+  const [removal, setRemoval] = useState<{ entries: HistoryEntry[]; title: string; filtered?: boolean }>();
+  const loadId = useRef(0);
+  const [loadError, setLoadError] = useState("");
   const [replayError, setReplayError] = useState("");
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [collapsed, setCollapsed] = useState(false);
@@ -60,11 +61,15 @@ export function HistoryPanel() {
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
 
   const loadHistory = useCallback(async () => {
+    const id = ++loadId.current;
     try {
-      const data = await window.go.main.App.GetHistory(HISTORY_LIST_LIMIT);
-      setEntries(data || []);
-    } catch {
-      setEntries([]);
+      const data: HistoryEntry[] = (await window.go.main.App.GetHistory(HISTORY_LIST_LIMIT)) ?? [];
+      if (loadId.current !== id) return;
+      setEntries(data);
+      setLoadError("");
+      setCompareIds(ids => new Set([...ids].filter(id => data.some(entry => entry.id === id))));
+    } catch (error) {
+      if (loadId.current === id) setLoadError(String(error));
     }
   }, []);
 
@@ -76,6 +81,7 @@ export function HistoryPanel() {
     return () => {
       window.removeEventListener("rpccall:history-refresh", onRefresh);
       clearInterval(interval);
+      loadId.current++;
     };
   }, [loadHistory]);
 
@@ -83,7 +89,7 @@ export function HistoryPanel() {
     setSelectedId(entry.id);
     try {
       const detail: HistoryDetail = await window.go.main.App.GetHistoryDetail(entry.id);
-      if (!detail) return;
+      if (!detail) throw new Error(t("historyFilter.missing"));
 
       setReplayError("");
       const { projectId, method } = await replayMethod(detail);
@@ -117,22 +123,15 @@ export function HistoryPanel() {
     }
   };
 
-  const handleDelete = async (id: number) => {
+  const confirmRemoval = async () => {
+    if (!removal) return;
+    setRemoval(undefined);
     try {
-      await window.go.main.App.DeleteHistory(id);
-      setEntries((prev) => prev.filter((e) => e.id !== id));
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleClearAll = async () => {
-    try {
-      await window.go.main.App.ClearHistory();
-      setEntries([]);
-    } catch {
-      // ignore
-    }
+      await window.go.main.App.DeleteHistoryEntries(removal.entries.map(e => e.id));
+      setReplayError("");
+      setCompareIds(new Set());
+      await loadHistory();
+    } catch (error) { setReplayError(String(error)); }
   };
 
   const handleClick = (entry: HistoryEntry, e: React.MouseEvent) => {
@@ -164,43 +163,52 @@ export function HistoryPanel() {
         window.go.main.App.GetHistoryDetail(ids[0]),
         window.go.main.App.GetHistoryDetail(ids[1]),
       ]);
-      if (left && right) setDiffData({ left, right });
-    } catch { /* ignore */ }
+      if (!left || !right) throw new Error(t("historyFilter.missing"));
+      setDiffData({ left, right });
+    } catch (error) { setReplayError(String(error)); }
   };
 
   const filteredEntries = useMemo(() => {
     const q = query.trim();
-    if (!q) return entries;
     return entries.filter((entry) => {
+      if (!matchesHistory(entry, filters, current)) return false;
+      if (!q) return true;
       const text = [
         entry.serviceName,
         entry.methodName,
         entry.address,
         entry.statusCode,
         entry.error || "",
+        projectNames.get(entry.projectId) || "",
       ].join(" ");
-      return scoreFuzzyText(text, q) >= 0;
+      return text.toLowerCase().includes(q.toLowerCase()) || scoreFuzzyText(text, q) >= 0;
     });
-  }, [entries, query]);
+  }, [entries, query, current, filters, projectNames]);
+
+  const filtering = Boolean(query.trim() || filters.project !== null || filters.status || filters.minMs || filters.currentMethod);
+  const clearTitle = t(filtering ? "historyFilter.clearResults" : "history.clear");
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_COUNT);
+    setCompareIds(new Set());
+  }, [query, filters, filters.currentMethod ? current : null]);
 
   const visibleEntries = filteredEntries.slice(0, visibleCount);
   const hasMore = visibleEntries.length < filteredEntries.length;
 
-  const handleQueryChange = (value: string) => {
-    setQuery(value);
-    setVisibleCount(INITIAL_VISIBLE_COUNT);
-    setCompareIds(new Set());
+  const reset = () => {
+    setQuery("");
+    setFilters(noFilters);
   };
 
   return (
-    <div className={cn("border-t border-[var(--line-soft)] bg-[var(--surface-1)]", collapsed ? "h-8" : "h-48")}>
+    <div data-history-panel className={cn("border-t border-[var(--line-soft)] bg-[var(--surface-1)]", collapsed ? "h-8" : "h-48")}>
       <div className="flex items-center justify-between px-3 h-8 border-b border-[var(--line-soft)]">
         <button
           className="flex items-center gap-1 text-xs font-medium uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-normal)]"
           onClick={() => setCollapsed(!collapsed)}
         >
           {collapsed ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-          {t("history.title")} ({entries.length})
+          {t("history.title")} ({filtering ? filteredEntries.length + "/" : ""}{entries.length})
         </button>
         <div className="flex items-center gap-1">
           {compareIds.size === 2 && (
@@ -234,23 +242,24 @@ export function HistoryPanel() {
               size="sm"
               tone="danger"
               className="h-6 w-6 border-0 bg-transparent"
-              onClick={handleClearAll}
-              title={t("history.clear")}
+              disabled={!filteredEntries.length}
+              onClick={() => setRemoval({ entries: filteredEntries, title: clearTitle, filtered: filtering })}
+              title={clearTitle}
             >
               <Trash2 size={12} />
             </IconButton>
           )}
         </div>
       </div>
-      {replayError && <div className="text-xs text-[var(--state-error)] px-3">{replayError}</div>}
+      {(loadError || replayError) && <div role="alert" className="max-h-12 overflow-auto break-all px-3 text-xs text-[var(--state-error)]">{loadError || replayError}</div>}
       {!collapsed && (
         <div className="flex flex-col" style={{ height: "calc(100% - 2rem)" }}>
-          {entries.length > 0 && (
+          {(entries.length > 0 || filtering) && (
             <div className="flex items-center gap-1 px-2 py-1 border-b border-[var(--line-soft)] shrink-0">
               <Search size={11} className="text-[var(--text-muted)] shrink-0" />
               <input
                 value={query}
-                onChange={(e) => handleQueryChange(e.target.value)}
+                onChange={(e) => setQuery(e.target.value)}
                 placeholder={t("history.searchPlaceholder")}
                 className="flex-1 min-w-0 bg-transparent text-[11px] outline-none placeholder:text-[var(--text-muted)]"
                 autoComplete="off"
@@ -260,11 +269,12 @@ export function HistoryPanel() {
                 data-form-type="other"
                 data-lpignore="true"
               />
-              {query && (
+              <HistoryFilterMenu entries={entries} projects={projectNames} filters={filters} methodAvailable={!!current} onChange={setFilters} />
+              {filtering && (
                 <button
-                  onClick={() => handleQueryChange("")}
+                  onClick={reset}
                   className="text-[var(--text-muted)] hover:text-[var(--text-normal)] text-[10px] px-1"
-                  title={t("common.clear")}
+                  title={t("historyFilter.reset")}
                 >
                   ✕
                 </button>
@@ -289,6 +299,8 @@ export function HistoryPanel() {
                   return (
                   <div
                     key={entry.id}
+                    data-history-id={entry.id}
+                    title={[new Date(entry.timestamp).toLocaleString(), projectNames.get(entry.projectId) || entry.projectId, entry.serviceName + "/" + entry.methodName, entry.address, entry.statusCode, entry.error].filter(Boolean).join("\n")}
                     className={cn(
                       "flex items-center gap-2 px-3 py-1.5 cursor-pointer text-xs border-b border-[var(--line-soft)] group transition-colors duration-150",
                       selectedId === entry.id && !isCompare
@@ -303,7 +315,7 @@ export function HistoryPanel() {
                       <span className="flex items-center justify-center w-4 h-4 rounded-full bg-[var(--state-info)] text-white text-[9px] font-bold shrink-0">
                         {compareIndex === 0 ? "A" : "B"}
                       </span>
-                    ) : entry.statusCode === "OK" ? (
+                    ) : entry.statusCode === "OK" && !entry.error ? (
                       <CheckCircle2 size={12} className="text-[var(--color-method-unary)] shrink-0" />
                     ) : (
                       <AlertCircle size={12} className="text-[var(--state-error)] shrink-0" />
@@ -311,10 +323,12 @@ export function HistoryPanel() {
                     <span className="text-[var(--text-muted)] font-mono text-[10px] shrink-0">
                       {new Date(entry.timestamp).toLocaleTimeString()}
                     </span>
-                    <span className="truncate font-medium">
+                    {entry.projectId && <span className="max-w-[15%] shrink-0 truncate text-[10px] text-[var(--text-muted)]">{projectNames.get(entry.projectId) || entry.projectId}</span>}
+                    <span className="min-w-0 truncate font-medium">
                       {entry.serviceName}/{entry.methodName}
                     </span>
-                    <span className="text-[var(--text-muted)] truncate">
+                    {entry.statusCode && entry.statusCode !== "OK" && <span className="max-w-[20%] shrink-0 truncate text-[10px] text-[var(--state-error)]">{entry.statusCode}</span>}
+                    <span className="min-w-0 truncate text-[var(--text-muted)]">
                       {entry.address}
                     </span>
                     <span className="flex items-center gap-0.5 text-[var(--text-muted)] shrink-0 ml-auto">
@@ -324,9 +338,10 @@ export function HistoryPanel() {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleDelete(entry.id);
+                        setRemoval({entries:[entry],title:t("historyFilter.remove")});
                       }}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 hover:bg-[var(--surface-1)] rounded text-[var(--text-muted)] hover:text-[var(--state-error)]"
+                      title={t("historyFilter.remove")}
+                      className="opacity-0 focus:opacity-100 group-hover:opacity-100 p-0.5 hover:bg-[var(--surface-1)] rounded text-[var(--text-muted)] hover:text-[var(--state-error)]"
                     >
                       <Trash2 size={10} />
                     </button>
@@ -346,6 +361,11 @@ export function HistoryPanel() {
           </div>
         </div>
       )}
+      {removal && <ConfirmDialog title={removal.title}
+        message={<>
+          <p>{t(removal.filtered ? "historyFilter.reviewFiltered" : "historyFilter.review", {count:removal.entries.length})}</p>
+          {removal.entries.length === 1 && <code className="mt-2 block break-all">{removal.entries[0].serviceName}/{removal.entries[0].methodName} · {removal.entries[0].address}</code>}
+        </>} onCancel={() => setRemoval(undefined)} onConfirm={confirmRemoval} />}
       {diffData && (
         <DiffViewer
           left={diffData.left}

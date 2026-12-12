@@ -305,3 +305,33 @@ func TestDeleteProtoSourcesIsAtomicWithinProject(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+func TestHistoryReviewKeepsLaterEntriesAndOtherProjects(t *testing.T) {
+	s := newTestStore(t)
+	save := func(project string) {
+		t.Helper()
+		if err := s.Save(models.GrpcRequest{ProjectID: project, ServiceName: "lab.Test", MethodName: "Call"}, models.GrpcResponse{StatusCode: "OK"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("a")
+	save("b")
+	save("a")
+	list, err := s.List(500)
+	if err != nil || len(list) != 3 || list[0].ProjectID != "a" || list[1].ProjectID != "b" {
+		t.Fatal(list, err)
+	}
+	save("a")
+	for _, ids := range [][]int64{nil, {list[0].ID, 0}, make([]int64, maxRetainedHistoryEntries+1)} {
+		if s.DeleteHistoryEntries(ids) == nil {
+			t.Fatal("invalid removal")
+		}
+	}
+	if err := s.DeleteHistoryEntries([]int64{list[0].ID, list[2].ID}); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := s.List(500)
+	if err != nil || len(kept) != 2 || kept[0].ID <= list[0].ID || kept[1] != list[1] {
+		t.Fatal(kept, err)
+	}
+}

@@ -333,6 +333,7 @@ func (s *Store) trimRetainedEntries(table, orderColumn string) error {
 }
 
 type HistoryEntry struct {
+	ProjectID   string `json:"projectId"`
 	ID          int64  `json:"id"`
 	Timestamp   string `json:"timestamp"`
 	Address     string `json:"address"`
@@ -345,7 +346,6 @@ type HistoryEntry struct {
 
 type HistoryDetail struct {
 	HistoryEntry
-	ProjectID        string                 `json:"projectId"`
 	MethodType       string                 `json:"methodType"`
 	TimeoutSec       int                    `json:"timeoutSec"`
 	RequestBody      string                 `json:"requestBody"`
@@ -366,7 +366,7 @@ func (s *Store) List(limit int) ([]HistoryEntry, error) {
 
 	rows, err := s.db.Query(`
 		SELECT id, timestamp, address, service_name, method_name,
-			status_code, elapsed_ms, error_msg
+			status_code, elapsed_ms, error_msg, COALESCE(project_id, '')
 		FROM history
 		ORDER BY id DESC
 		LIMIT ?
@@ -380,12 +380,12 @@ func (s *Store) List(limit int) ([]HistoryEntry, error) {
 	for rows.Next() {
 		var e HistoryEntry
 		if err := rows.Scan(&e.ID, &e.Timestamp, &e.Address, &e.ServiceName,
-			&e.MethodName, &e.StatusCode, &e.ElapsedMs, &e.Error); err != nil {
-			continue
+			&e.MethodName, &e.StatusCode, &e.ElapsedMs, &e.Error, &e.ProjectID); err != nil {
+			return nil, err
 		}
 		entries = append(entries, e)
 	}
-	return entries, nil
+	return entries, rows.Err()
 }
 
 func (s *Store) GetDetail(id int64) (*HistoryDetail, error) {
@@ -418,6 +418,24 @@ func (s *Store) GetDetail(id int64) (*HistoryDetail, error) {
 
 func (s *Store) Delete(id int64) error {
 	_, err := s.db.Exec("DELETE FROM history WHERE id = ?", id)
+	return err
+}
+
+// DeleteHistoryEntries only touches the rows shown at the time of review.
+// The history retention limit bounds the number of SQL parameters.
+func (s *Store) DeleteHistoryEntries(ids []int64) error {
+	if len(ids) == 0 || len(ids) > maxRetainedHistoryEntries {
+		return fmt.Errorf("invalid history selection")
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		if id <= 0 {
+			return fmt.Errorf("invalid history id")
+		}
+		args[i] = id
+	}
+	marks := strings.Repeat("?,", len(ids)-1) + "?"
+	_, err := s.db.Exec("DELETE FROM history WHERE id IN ("+marks+")", args...)
 	return err
 }
 
