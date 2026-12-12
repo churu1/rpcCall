@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/Input";
 import { JsonEditor, type JsonEditorDiagnostic } from "./JsonEditor";
 import { AutocompletePopup } from "./AutocompletePopup";
 import { GrpcurlDialog } from "./GrpcurlDialog";
-import { buildGrpcurlCommand } from "@/lib/grpcurl-export";
+import { buildGrpcurlCommand, formatRequestJson } from "@/lib/grpcurl-export";
 import { effectiveAddress } from "@/lib/request-data";
 import { prepareRequest } from "@/lib/request-runner";
 
@@ -280,7 +280,7 @@ export function RequestEditor() {
   const [aiError, setAiError] = useState<string | null>(null);
   const [bodyJsonError, setBodyJsonError] = useState<string | null>(null);
   const [bodyValidationErrors, setBodyValidationErrors] = useState<JsonEditorDiagnostic[]>([]);
-  const [grpcurlCommand, setGrpcurlCommand] = useState<string | null>(null);
+  const [grpcurlCommand, setGrpcurlCommand] = useState<{share:string;local:string} | null>(null);
   const [grpcurlStreaming, setGrpcurlStreaming] = useState(false);
 
   const handleHighlight = useCallback((_matches: SearchMatch[], _currentIndex: number) => {
@@ -443,7 +443,7 @@ export function RequestEditor() {
 
   const handleFormat = () => {
     try {
-      const formatted = JSON.stringify(JSON.parse(tab.requestBody), null, 2);
+      const formatted = formatRequestJson(tab.requestBody,true);
       updateTab(tab.id, { requestBody: formatted });
       setBodyJsonError(null);
       setBodyValidationErrors([]);
@@ -454,7 +454,7 @@ export function RequestEditor() {
 
   const handleMinify = () => {
     try {
-      const minified = JSON.stringify(JSON.parse(tab.requestBody));
+      const minified = formatRequestJson(tab.requestBody);
       updateTab(tab.id, { requestBody: minified });
       setBodyJsonError(null);
       setBodyValidationErrors([]);
@@ -507,7 +507,8 @@ export function RequestEditor() {
     if (!tab?.method) return;
     try {
       const request = await prepareRequest(tab);
-      const command = buildGrpcurlCommand({ ...request, method: tab.method });
+      const params = { ...request, method: tab.method };
+      const command = { local: buildGrpcurlCommand(params), share: buildGrpcurlCommand(params, "share") };
       setGrpcurlStreaming(
         tab.method.methodType === "server_streaming" ||
           tab.method.methodType === "client_streaming" ||
@@ -515,8 +516,7 @@ export function RequestEditor() {
       );
       setGrpcurlCommand(command);
     } catch (e) {
-      setAiError(e instanceof Error ? e.message : String(e));
-      setTimeout(() => setAiError(null), 5000);
+      setBodyJsonError(e instanceof SyntaxError ? t("exportMode.badJson") : String(e));
     }
   };
 

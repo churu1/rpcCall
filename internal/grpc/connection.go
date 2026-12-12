@@ -35,6 +35,9 @@ func CreateDialOptions(tlsCfg TLSConfig) ([]grpc.DialOption, error) {
 		}, nil
 	}
 
+	if (tlsCfg.CertPath == "") != (tlsCfg.KeyPath == "") {
+		return nil, fmt.Errorf("客户端证书和私钥需同时设置 / Client certificate and key must be provided together")
+	}
 	config := &tls.Config{}
 
 	if tlsCfg.CaPath != "" {

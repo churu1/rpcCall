@@ -78,6 +78,19 @@
     "changed": "The environment or request changed. Try again.",
     "invalidTarget": "The destination is empty or contains unresolved variables."
   },
+  "exportMode": {
+    "share": "Redacted template",
+    "local": "Full command",
+    "copyShare": "Copy template",
+    "copyLocal": "Copy full command",
+    "shareNote": "For sharing. Address, body, headers and certificate paths are placeholders. The method path remains visible. Replace placeholders before use.",
+    "localNote": "Includes destination, payload and possible credentials. Keep this command private.",
+    "copyFail": "Clipboard unavailable. Select the command and copy it manually.",
+    "badJson": "The request body is not valid JSON. Cannot export.",
+    "reveal": "Show sensitive data",
+    "hide": "Hide sensitive data",
+    "hidden": "Body, metadata values and certificate paths are hidden"
+  },
   "app": {
     "title": "RpcCall"
   },
@@ -134,7 +147,7 @@
     "title": "Export grpcurl Command",
     "copy": "Copy Command",
     "copied": "Copied",
-    "streamingNote": "Streaming RPC: grpcurl requires @file or stdin for client-streaming / bidi-streaming request bodies. Adjust accordingly."
+    "streamingNote": "Client and bidirectional stream messages are separated by newlines. Use -d @ to read large requests from stdin."
   },
   "response": {
     "noResponse": "No response yet. Send a request to see the result.",

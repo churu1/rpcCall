@@ -31,14 +31,44 @@ function buildMethodPath(method: GrpcurlMethod): string {
   return `${serviceName}/${methodName}`;
 }
 
-function minifyBody(body: string): string | null {
-  const trimmed = body.trim();
-  if (!trimmed) return null;
-  try {
-    return JSON.stringify(JSON.parse(trimmed));
-  } catch {
-    return null;
+// Validate with the native parser, then copy the original tokens. Serializing
+// parsed JS numbers would round int64/uint64 values or turn 1e400 into null.
+export function formatRequestJson(text: string, pretty = false, stream = false): string {
+  const value = JSON.parse(text);
+  const batch = stream && Array.isArray(value);
+  if (stream && (value === null || (batch && (!value.length || value.includes(null))))) {
+    throw new Error("流式请求需要非空消息 / A stream needs at least one non-null message");
   }
+  const source = text.trim();
+  const input = batch ? source.slice(1,-1) : source;
+  const output: string[] = [];
+  let depth = 0, previous = "";
+  const newline = () => output.push("\n" + "  ".repeat(Math.min(depth,64)));
+  for (let i=0; i<input.length;) {
+    const c = input[i];
+    if (/\s/.test(c)) { i++; continue; }
+    const closing = c === "}" || c === "]";
+    if (closing) depth--;
+    const opened = previous === "{" || previous === "[";
+    if (pretty && ((opened && !closing) || (!opened && closing) || previous === ",")) newline();
+    if (c === '"') {
+      const start = i++;
+      while (i < input.length) {
+        const char = input[i++];
+        if (char === '"') break;
+        if (char === "\\") i++;
+      }
+      output.push(input.slice(start,i));
+    } else {
+      if (c === "{" || c === "[") depth++;
+      if (batch && depth === 0 && c === ",") output.push("\n");
+      else if (c === ":" && pretty) output.push(": ");
+      else output.push(c);
+      i++;
+    }
+    previous = c;
+  }
+  return output.join("");
 }
 
 function shellQuote(value: string): string {
@@ -47,49 +77,39 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-export function buildGrpcurlCommand(params: GrpcurlExportParams): string {
+export function buildGrpcurlCommand(params: GrpcurlExportParams, mode: "local" | "share" = "local"): string {
   const { address, method, body, metadata, useTls, certPath, keyPath, caPath } = params;
+  const share = mode === "share";
+  if (!address.trim() || address.startsWith("-") || /[\r\n\0]/.test(address)) {
+    throw new Error("无效目标地址 / Invalid destination");
+  }
+  if (useTls && !!certPath !== !!keyPath) {
+    throw new Error("请同时设置客户端证书和私钥 / Provide both the client certificate and key");
+  }
   const flags: string[] = [];
   if (params.timeoutSec) flags.push("-max-time", String(params.timeoutSec));
 
   if (!useTls) {
     flags.push("-plaintext");
   } else {
-    if (!caPath) flags.push("-insecure");
-    else flags.push("-cacert", shellQuote(caPath));
+    if (caPath) flags.push("-cacert", shellQuote(share ? "<ca-file>" : caPath));
     if (certPath && keyPath) {
-      flags.push("-cert", shellQuote(certPath), "-key", shellQuote(keyPath));
-    } else if (certPath) {
-      flags.push("-cert", shellQuote(certPath));
+      flags.push("-cert", shellQuote(share ? "<certificate-file>" : certPath),
+        "-key", shellQuote(share ? "<key-file>" : keyPath));
     }
   }
 
-  const enabledMetadata = metadata.filter((m) => m.key.trim());
-  for (const m of enabledMetadata) {
-    flags.push("-H", shellQuote(`${m.key}: ${m.value}`));
+  for (const m of metadata) {
+    if (!m.key.trim()) continue;
+    flags.push("-H", shellQuote(share ? "<metadata-key>: <value>" : m.key.trim() + ": " + m.value));
   }
+  const clientStream = method.methodType === "client_streaming" || method.methodType === "bidi_streaming";
+  const payload = share ? "<request-json>" : formatRequestJson(body,false,clientStream);
+  flags.push("-d", shellQuote(payload));
 
-  let minified = minifyBody(body);
-  if (minified && (method.methodType === "client_streaming" || method.methodType === "bidi_streaming")) {
-    const data = JSON.parse(minified);
-    if (Array.isArray(data)) minified = data.map(msg => JSON.stringify(msg)).join("\n");
+  const methodPath = buildMethodPath(method).replace(/^\//,"");
+  if (!/^[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*\/[a-zA-Z_]\w*$/.test(methodPath)) {
+    throw new Error("无效方法路径 / Invalid method path");
   }
-  if (minified !== null) {
-    flags.push("-d", shellQuote(minified));
-  }
-
-  const methodPath = buildMethodPath(method);
-  const parts = ["grpcurl", ...flags, shellQuote(address), methodPath];
-
-  const cmd = parts.join(" ");
-
-  const isStreaming =
-    method.methodType === "server_streaming" ||
-    method.methodType === "client_streaming" ||
-    method.methodType === "bidi_streaming";
-
-  if (isStreaming) {
-    return `${cmd}  # streaming RPC: use @file or stdin for client-streaming input`;
-  }
-  return cmd;
+  return ["grpcurl", ...flags, shellQuote(share ? "<address>" : address), methodPath].join(" ");
 }

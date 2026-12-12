@@ -1,64 +1,55 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { X, Copy, Check, Terminal } from "lucide-react";
-import { IconButton } from "@/components/ui/IconButton";
+import { Copy, Check } from "lucide-react";
+import { ModalDialog } from "@/components/ui/ModalDialog";
+import { copyResponseText } from "@/lib/response-tools";
 import { Button } from "@/components/ui/Button";
 
 interface Props {
-  command: string;
+  command: { share:string; local:string };
   isStreaming: boolean;
   onClose: () => void;
 }
 
 export function GrpcurlDialog({ command, isStreaming, onClose }: Props) {
   const { t } = useTranslation();
-  const [copied, setCopied] = useState(false);
+  const [mode, setMode] = useState<"share" | "local">("share");
+  const [status, setStatus] = useState<"idle" | "copied" | "failed" | "copying">("idle");
 
   const handleCopy = async () => {
+    setStatus("copying");
     try {
-      await navigator.clipboard.writeText(command);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // ignore
-    }
+      await copyResponseText(command[mode]);
+      setStatus("copied");
+    } catch { setStatus("failed"); }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onClose}>
-      <div
-        className="bg-[var(--surface-0)] border border-[var(--line-soft)] rounded-lg shadow-[var(--elevation-2)] w-[640px] max-w-[90vw] flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--line-soft)]">
-          <h3 className="text-sm font-medium flex items-center gap-2">
-            <Terminal size={14} />
-            {t("grpcurl.title")}
-          </h3>
-          <IconButton size="sm" className="border-0 bg-transparent" onClick={onClose}>
-            <X size={14} />
-          </IconButton>
-        </div>
-        <div className="p-4 flex flex-col gap-3">
-          <pre className="bg-[var(--surface-2)] border border-[var(--line-soft)] rounded-md p-3 text-[11px] font-mono text-[var(--text-normal)] overflow-x-auto whitespace-pre-wrap break-all max-h-[300px] overflow-y-auto">
-            {command}
-          </pre>
-          {isStreaming && (
-            <div className="text-[11px] text-[var(--state-info)] bg-[var(--state-info)]/10 border border-[var(--state-info)]/30 rounded px-2 py-1.5">
-              {t("grpcurl.streamingNote")}
-            </div>
-          )}
-        </div>
-        <div className="flex justify-end gap-2 px-4 py-3 border-t border-[var(--line-soft)]">
-          <Button onClick={onClose} variant="ghost">
-            {t("common.close")}
-          </Button>
-          <Button onClick={handleCopy} variant="primary">
-            {copied ? <Check size={12} /> : <Copy size={12} />}
-            {copied ? t("grpcurl.copied") : t("grpcurl.copy")}
-          </Button>
-        </div>
+    <ModalDialog title={t("grpcurl.title")} onClose={onClose} className="w-[680px]">
+      <div className="flex shrink-0 gap-1 px-4 pt-3">
+        {(["share","local"] as const).map(key =>
+          <Button size="sm" key={key} aria-pressed={key === mode} disabled={status === "copying"}
+            variant={mode === key ? "primary" : "secondary"} onClick={() => {setMode(key);setStatus("idle");}}>
+            {t("exportMode." + key)}
+          </Button>)}
       </div>
-    </div>
+      <div className="min-h-0 overflow-auto px-4 py-3">
+        <p className={mode === "share" ? "text-[var(--text-muted)]" : "text-[var(--state-error)]"}>
+          {t("exportMode." + mode + "Note")}
+        </p>
+        <pre className="my-2 select-text whitespace-pre-wrap break-all rounded-md border border-[var(--line-soft)] bg-[var(--surface-2)] p-3 font-mono text-[11px]">
+          {command[mode]}
+        </pre>
+        {isStreaming && <p className="text-[11px] text-[var(--state-info)]">{t("grpcurl.streamingNote")}</p>}
+        {status === "failed" && <p role="alert" className="text-[var(--state-error)]">{t("exportMode.copyFail")}</p>}
+      </div>
+      <div className="flex shrink-0 justify-end gap-2 border-t border-[var(--line-soft)] px-4 py-3">
+        <Button onClick={onClose} variant="ghost">{t("common.close")}</Button>
+        <Button onClick={handleCopy} disabled={status === "copying"} variant="primary">
+          {status === "copied" ? <Check size={12} /> : <Copy size={12} />}
+          {status === "copied" ? t("grpcurl.copied") : t(mode === "share" ? "exportMode.copyShare" : "exportMode.copyLocal")}
+        </Button>
+      </div>
+    </ModalDialog>
   );
 }

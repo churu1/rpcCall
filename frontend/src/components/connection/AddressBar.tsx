@@ -8,6 +8,7 @@ import { useGrpc } from "@/hooks/useGrpc";
 import { useAddressTls } from "@/hooks/useAddressTls";
 import { cn } from "@/lib/utils";
 import { Play, Square, Eye, Bookmark, ChevronDown, Trash2, Pencil, Check, X, Save, Shield, ShieldOff, FileKey, FolderOpen, Star } from "lucide-react";
+import { ModalDialog } from "@/components/ui/ModalDialog";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { Input } from "@/components/ui/Input";
@@ -41,6 +42,7 @@ export function AddressBar() {
 
   const env = useEnvStore(s => s.activeEnv);
   const target = effectiveAddress(tab?.address ?? "", env);
+  const [reveal, setReveal] = useState(false);
   const [preview, setPreview] = useState<GrpcRequest | string | null>(null);
   const [tlsError, setTlsError] = useState("");
   const saveTls = useAddressTls(tab, target);
@@ -438,6 +440,7 @@ export function AddressBar() {
 
       <IconButton size="sm" title={t("rpc.preview")} disabled={!tab.method}
         onClick={async () => {
+          setReveal(false);
           try { setPreview(await prepareRequest(tab)); }
           catch (e) { setPreview(String(e)); }
         }}>
@@ -475,29 +478,25 @@ export function AddressBar() {
       </div>
     )}
     {preview && (
-      <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center" onClick={() => setPreview(null)}
-        onKeyDown={e => { if (e.key === "Escape") setPreview(null); }}>
-        <section role="dialog" aria-label={t("rpc.preview")} onClick={e => e.stopPropagation()}
-          className="bg-[var(--surface-0)] text-[var(--text-normal)] w-[640px] max-w-[90vw] max-h-[80vh] rounded-lg border border-[var(--line-soft)] flex flex-col">
-          <header className="flex items-center justify-between p-3 text-sm border-b border-[var(--line-soft)]">
-            {t("rpc.preview")}
-            <IconButton autoFocus size="sm" onClick={() => setPreview(null)}><X size={14} /></IconButton>
-          </header>
+      <ModalDialog title={t("rpc.preview")} className="w-[640px]" onClose={() => setPreview(null)}>
           <div className="overflow-auto select-text p-4 text-xs break-all">
             {typeof preview === "string" ? <p className="text-[var(--state-error)]">{preview}</p> : <>
               <p className="font-mono font-semibold" style={{ color: preview.isProduction ? "var(--state-error)" : undefined }}>
                 {preview.address} · {preview.serviceName}/{preview.methodName}
               </p>
               <p className="mt-1">{preview.useTls ? t("tls.tlsEnabled") : t("tls.tlsDisabled")} · {preview.timeoutSec} s</p>
-              {preview.useTls && <p>{[preview.caPath, preview.certPath, preview.keyPath].filter(Boolean).join(" · ")}</p>}
+              <Button size="sm" className="mt-2" onClick={() => setReveal(!reveal)}>
+                {t(reveal ? "exportMode.hide" : "exportMode.reveal")}
+              </Button>
+              {!reveal && <p className="mt-1 text-[var(--text-muted)]">{t("exportMode.hidden")}</p>}
+              {reveal && preview.useTls && <p>{[preview.caPath, preview.certPath, preview.keyPath].filter(Boolean).join(" · ")}</p>}
               <h4 className="mt-4 mb-1 text-[var(--text-muted)]">Metadata ({preview.metadata.length})</h4>
-              {preview.metadata.map((entry,i) => <div key={i} className="font-mono whitespace-pre-wrap">{entry.key}: {entry.value}</div>)}
+              {preview.metadata.map((entry,i) => <div key={i} className="font-mono whitespace-pre-wrap">{entry.key}: {reveal ? entry.value : "••••"}</div>)}
               <h4 className="mt-4 mb-1 text-[var(--text-muted)]">{t("panels.requestBody")}</h4>
-              <pre className="font-mono whitespace-pre-wrap">{preview.body}</pre>
+              <pre className="font-mono whitespace-pre-wrap">{reveal ? preview.body : "••••"}</pre>
             </>}
           </div>
-        </section>
-      </div>
+      </ModalDialog>
     )}
     </>
   );

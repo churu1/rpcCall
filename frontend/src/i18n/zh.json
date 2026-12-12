@@ -78,6 +78,19 @@
     "changed": "当前环境或请求已变化，请重新操作。",
     "invalidTarget": "目标地址为空或包含未解析的变量。"
   },
+  "exportMode": {
+    "share": "脱敏模板",
+    "local": "完整命令",
+    "copyShare": "复制脱敏模板",
+    "copyLocal": "复制完整命令",
+    "shareNote": "仅用于分享。目标、请求体、Metadata 和证书路径都已替换。方法路径仍可见，执行前请填入实际值。",
+    "localNote": "包含实际地址、请求体和可能的凭据，请勿公开分享。",
+    "copyFail": "无法写入剪贴板，请选中命令手动复制。",
+    "badJson": "请求体不是有效 JSON，无法导出。",
+    "reveal": "显示敏感内容",
+    "hide": "隐藏敏感内容",
+    "hidden": "已隐藏请求体、Metadata 值和证书路径"
+  },
   "app": {
     "title": "RpcCall"
   },
@@ -134,7 +147,7 @@
     "title": "导出 grpcurl 命令",
     "copy": "复制命令",
     "copied": "已复制",
-    "streamingNote": "流式 RPC：grpcurl 对 client-streaming / bidi-streaming 需用 @file 或 stdin 提供请求体，请按实际场景调整。"
+    "streamingNote": "客户端流和双向流的多条消息会按行分隔。大请求可改用 -d @ 从标准输入读取。"
   },
   "response": {
     "noResponse": "暂无响应，发送请求后在此查看结果。",
