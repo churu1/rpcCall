@@ -279,3 +279,29 @@ func TestReorderIsAtomicAndScoped(t *testing.T) {
 	}
 	checkInt(t, s.db, "SELECT COUNT(*) FROM saved_requests", 1)
 }
+
+func TestDeleteProtoSourcesIsAtomicWithinProject(t *testing.T) {
+	s := newTestStore(t)
+	first, err := s.SaveProtoSource("sample", "directory", "/lab", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.SaveProtoSource("other", "directory", "/lab", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, targets := range [][]SavedProtoSource{nil, {*first, *other}, {*first, *first}, {{ID: first.ID, ProjectID: "sample", SourceType: "directory", Path: "/stale"}}} {
+		if err := s.DeleteProtoSources("sample", targets); err == nil {
+			t.Fatal("incorrect removal", targets)
+		}
+	}
+	if err := s.DeleteProtoSources("sample", []SavedProtoSource{*first}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.ListProtoSources("sample"); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+	if rows, err := s.ListProtoSources("other"); err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+}

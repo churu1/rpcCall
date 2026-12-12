@@ -68,3 +68,14 @@ test("saved metadata stays bound to original response after the editor or enviro
   assert.deepEqual(source.metadata, [{ key: "one", value: "resolved" }]);
   assert.equal(source.body, sent.body);
 });
+
+test("never guess between services with the same short name", () => {
+  const files = [{projectId:"A",services:["alpha","beta"].map(pkg=>({
+    fullName:pkg+".Lab", name:"Lab", methods:[{serviceName:pkg+".Lab",methodName:"Echo"}],
+  }))}];
+  const old = {serviceName:"Lab",methodName:"Echo"};
+  assert.equal(findMethod(files, "A", old),undefined);
+  assert.equal(findMethod(files, "A", {...old, serviceName:"beta.Lab"}).serviceName,"beta.Lab");
+  files[0].services.pop();
+  assert.equal(findMethod(files, "A", old).serviceName,"alpha.Lab");
+});

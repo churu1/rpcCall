@@ -2,6 +2,24 @@ import { useAppStore, type MethodType, type ProtoFile, type ServiceMethod, type 
 import { useEnvStore } from "@/store/env-store";
 import { effectiveAddress, findMethod, requestFromTab, savedFields } from "./request-data";
 
+export function replaceProjectFiles(projectId: string, files: ProtoFile[]) {
+  const unique = new Map(files.map(f => [f.path, { ...f, services: (f.services ?? []).map(s => ({ ...s, methods: s.methods ?? [] })) }]));
+  useAppStore.setState(state => {
+    const protoFiles = [
+      ...state.protoFiles.filter(f => f.projectId !== projectId || f.path.startsWith("reflection://")),
+      ...unique.values(),
+    ];
+    return {
+      protoFiles,
+      tabs: state.tabs.map(tab => {
+        if (tab.projectId !== projectId || !tab.method) return tab;
+        const method = findMethod(protoFiles, projectId, tab.method);
+        return method ? { ...tab, method } : tab;
+      }),
+    };
+  });
+}
+
 const projectLoads = new Map<string, Promise<void>>();
 export function loadProject(projectId: string, reload = false): Promise<void> {
   const current = projectLoads.get(projectId);
@@ -11,21 +29,7 @@ export function loadProject(projectId: string, reload = false): Promise<void> {
   }
   const job = (async () => {
     const files: ProtoFile[] = (await window.go.main.App.LoadSavedProtos(projectId)) || [];
-    const unique = new Map(files.map(f => [f.path, { ...f, services: (f.services ?? []).map(s => ({ ...s, methods: s.methods ?? [] })) }]));
-    useAppStore.setState(state => {
-      const protoFiles = [
-        ...state.protoFiles.filter(f => f.projectId !== projectId || f.path.startsWith("reflection://")),
-        ...unique.values(),
-      ];
-      return {
-        protoFiles,
-        tabs: state.tabs.map(tab => {
-          if (tab.projectId !== projectId || !tab.method) return tab;
-          const method = findMethod(protoFiles, projectId, tab.method);
-          return method ? { ...tab, method } : tab;
-        }),
-      };
-    });
+    replaceProjectFiles(projectId, files);
     await useAppStore.getState().refreshProtoSources(projectId);
   })().finally(() => projectLoads.delete(projectId));
   projectLoads.set(projectId, job);

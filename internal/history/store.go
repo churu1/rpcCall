@@ -838,6 +838,31 @@ func (s *Store) ListProtoSources(projectID string) ([]SavedProtoSource, error) {
 	return sources, nil
 }
 
+// DeleteProtoSources checks the reviewed identities and removes them together.
+func (s *Store) DeleteProtoSources(projectID string, reviewed []SavedProtoSource) error {
+	if projectID == "" || len(reviewed) == 0 {
+		return fmt.Errorf("project and sources are required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, src := range reviewed {
+		if src.ProjectID != projectID {
+			return fmt.Errorf("source belongs to another project")
+		}
+		result, err := tx.Exec("DELETE FROM saved_proto_sources WHERE project_id=? AND id=? AND source_type=? AND path=?", projectID, src.ID, src.SourceType, src.Path)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("source changed: %s", src.Path)
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) DeleteProtoSource(id int64) error {
 	_, err := s.db.Exec("DELETE FROM saved_proto_sources WHERE id = ?", id)
 	return err

@@ -8,7 +8,7 @@ import { formatCollectionReport } from "@/lib/collection-report";
 import { runSavedRequest } from "@/lib/request-runner";
 import { effectiveAddress } from "@/lib/request-data";
 import { cn } from "@/lib/utils";
-import { CollectionDialog } from "./CollectionDialog";
+import { ModalDialog } from "@/components/ui/ModalDialog";
 
 interface Props {
   collection: AppCollection;
@@ -101,7 +101,7 @@ export function RunCollectionDialog({ collection, onClose }: Props) {
   };
 
   return (
-    <CollectionDialog title={t("collection:run") + " · " + collection.name} busy={busy} onClose={onClose} className="w-[680px]">
+    <ModalDialog title={t("collection:run") + " · " + collection.name} busy={busy} onClose={onClose} className="w-[680px]">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--line-soft)] px-4 py-2">
         <span className={cn("truncate font-semibold", env?.isProduction && "text-[var(--state-error)]")}>
           {env?.isProduction && t("collection:prod") + " · "}{env?.name ?? t("environment.noEnv")}
@@ -216,6 +216,6 @@ export function RunCollectionDialog({ collection, onClose }: Props) {
           )}
         </div>
       </div>
-    </CollectionDialog>
+    </ModalDialog>
   );
 }

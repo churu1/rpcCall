@@ -76,7 +76,7 @@ func (r *ReflectionClient) ListServices(projectID, address string) ([]models.Ser
 				mt = models.MethodTypeClientStreaming
 			}
 			sd.Methods = append(sd.Methods, models.ServiceMethod{
-				ServiceName:    svcDesc.GetName(),
+				ServiceName:    svcDesc.GetFullyQualifiedName(),
 				MethodName:     method.GetName(),
 				FullName:       method.GetFullyQualifiedName(),
 				MethodType:     mt,

@@ -1,11 +1,12 @@
 import { useEnvStore } from "@/store/env-store";
-import { effectiveAddress } from "@/lib/request-data";
-import { loadProject } from "@/lib/request-runner";
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { effectiveAddress, findMethod } from "@/lib/request-data";
+import { loadProject, replaceProjectFiles } from "@/lib/request-runner";
+import { useState, useLayoutEffect, useEffect, useRef, useMemo, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore, type ProtoFile, type ServiceDefinition, type ServiceMethod } from "@/store/app-store";
 import { cn } from "@/lib/utils";
 import {
+  BookOpen,
   ChevronRight,
   ChevronDown,
   ChevronsUpDown,
@@ -17,6 +18,19 @@ import {
 import { SidebarHeader, type SidebarSection } from "@/components/layout/SidebarHeader";
 import { ProjectPicker } from "./ProjectPicker";
 import { ProtoActions } from "./ProtoActions";
+
+import { ProtoSearch } from "./ProtoSearch";
+import { MethodSchemaDialog } from "./MethodSchemaDialog";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { fetchProtoSources } from "@/lib/proto-source-api";
+import { findImportSourceForProto, type ProtoImportSource } from "@/lib/proto-import-groups";
+
+interface Navigation {
+  current?: ServiceMethod;
+  target?: { method: ServiceMethod };
+  inspect: (method: ServiceMethod) => void;
+  onMethodClick: (method: ServiceMethod) => void;
+}
 
 function MethodTypeTag({ type }: { type: string }) {
   const colors: Record<string, string> = {
@@ -40,14 +54,21 @@ function MethodTypeTag({ type }: { type: string }) {
 
 function ServiceNode({
   service,
-  onMethodClick,
+  current, target, inspect, onMethodClick,
   defaultExpanded = false,
-}: {
+}: Navigation & {
   service: ServiceDefinition;
-  onMethodClick: (method: ServiceMethod) => void;
   defaultExpanded?: boolean;
 }) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const selected = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (target) setExpanded(true);
+  }, [target]);
+  useLayoutEffect(() => {
+    if (target && expanded) selected.current?.scrollIntoView({ block: "nearest" });
+  }, [target, expanded]);
 
   return (
     <div>
@@ -57,7 +78,7 @@ function ServiceNode({
       >
         {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         <FolderOpen size={12} className="text-[var(--state-info)]" />
-        <span className="truncate font-medium">{service.name}</span>
+        <span className="truncate font-medium" title={service.fullName}>{service.name}</span>
         <span className="text-[10px] text-[var(--text-muted)] ml-auto">
           {service.methods.length}
         </span>
@@ -67,13 +88,20 @@ function ServiceNode({
           {service.methods.map((method) => (
             <div
               key={method.fullName}
-              className="flex items-center gap-1.5 px-2 py-1 hover:bg-[var(--surface-1)] cursor-pointer text-xs"
-              onClick={() => onMethodClick(method)}
+              ref={target?.method === method ? selected : undefined}
+              aria-current={current === method || undefined}
+              className={cn("group/method flex items-center gap-1 px-2 text-xs hover:bg-[var(--surface-2)]",
+                current === method && "bg-[var(--surface-2)] text-[var(--state-info)]")}
             >
-              <MethodTypeTag type={method.methodType} />
-              <span className="truncate text-[var(--text-muted)]">
-                {method.methodName}
-              </span>
+              <button className="flex min-w-0 flex-1 items-center gap-1 py-1 text-left" title={method.fullName}
+                onClick={() => onMethodClick(method)}>
+                <MethodTypeTag type={method.methodType} />
+                <span className="truncate">{method.methodName}</span>
+              </button>
+              <button className="shrink-0 rounded p-1 text-[var(--text-muted)] opacity-0 hover:text-[var(--state-info)] focus:opacity-100 group-hover/method:opacity-100"
+                title={t("protoNav.schema")} onClick={() => inspect(method)}>
+                <BookOpen size={12} />
+              </button>
             </div>
           ))}
         </div>
@@ -112,17 +140,20 @@ function deriveDisplayName(groupKey: string): string {
 
 function ProtoGroupNode({
   group,
-  onMethodClick,
+  current, target, inspect, onMethodClick,
   onRemove,
-}: {
+}: Navigation & {
   group: ProtoGroup;
-  onMethodClick: (method: ServiceMethod) => void;
   onRemove: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
   const [expandServices, setExpandServices] = useState(false);
   const [expandKey, setExpandKey] = useState(0);
-  const allServices = group.files.flatMap((f) => f.services ?? []);
+  const { t } = useTranslation();
+  const allServices = useMemo(() => group.files.flatMap(f => f.services ?? []), [group]);
+  useLayoutEffect(() => {
+    if (target && allServices.some(service => service.methods?.includes(target.method))) setExpanded(true);
+  }, [target, allServices]);
 
   const toggleAllServices = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -147,7 +178,7 @@ function ProtoGroupNode({
         {expanded && (
           <button
             className="opacity-0 group-hover/source:opacity-100 p-0.5 rounded hover:bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text-normal)] transition-opacity shrink-0"
-            title={expandServices ? "收起所有方法" : "展开所有方法"}
+            title={t(expandServices ? "protoNav.collapse" : "protoNav.expand")}
             onClick={toggleAllServices}
           >
             <ChevronsUpDown size={12} />
@@ -155,7 +186,7 @@ function ProtoGroupNode({
         )}
         <button
           className="opacity-0 group-hover/source:opacity-100 p-0.5 rounded hover:bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--state-error)] transition-opacity shrink-0"
-          title="移除此项目"
+          title={t("protoNav.remove")}
           onClick={(e) => {
             e.stopPropagation();
             onRemove();
@@ -170,6 +201,9 @@ function ProtoGroupNode({
             <ServiceNode
               key={`${service.fullName}-${expandKey}`}
               service={service}
+              current={current}
+              target={target && service.methods?.includes(target.method) ? target : undefined}
+              inspect={inspect}
               onMethodClick={onMethodClick}
               defaultExpanded={expandServices}
             />
@@ -182,21 +216,19 @@ function ProtoGroupNode({
 
 export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
   const { t } = useTranslation();
+  const protoFiles = useAppStore(state => state.protoFiles);
+  const activeProjectId = useAppStore(state => state.activeProjectId);
+  const activeTabId = useAppStore(state => state.activeTabId);
+  const tabProjectId = useAppStore(state => state.tabs.find(tab => tab.id === activeTabId)?.projectId);
+  const activeMethod = useAppStore(state => state.tabs.find(tab => tab.id === activeTabId)?.method);
   const {
-    protoFiles,
-    activeProjectId,
-    setProtoProjects,
-    setActiveProjectId,
-    addProtoFile,
-    removeProtoFile,
-    refreshProtoSources,
-    clearProtoSourcesForProject,
-    addTab,
-    updateTab,
-    activeTabId,
-    tabs,
-  } =
-    useAppStore();
+    setProtoProjects, setActiveProjectId, removeProtoFile, addProtoFile, refreshProtoSources,
+    clearProtoSourcesForProject, addTab, updateTab,
+  } = useAppStore.getState();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [target, setTarget] = useState<Navigation["target"]>();
+  const [schema, setSchema] = useState<ServiceMethod>();
+  const [review, setReview] = useState<{ group?: ProtoGroup; sources: ProtoImportSource[] }>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [changes, setChanges] = useState(false);
@@ -234,13 +266,27 @@ export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
     [protoFiles, activeProjectId]
   );
 
+  const current = useMemo(() => activeMethod && activeProjectId && activeProjectId === tabProjectId
+    ? findMethod(visibleFiles, activeProjectId, activeMethod) : undefined,
+    [visibleFiles, activeProjectId, tabProjectId, activeMethod]);
+
+  const locate = () => {
+    if (!current) { setError(t("protoNav.missing")); return; }
+    setCollapsed(false);
+    setSearchOpen(false);
+    setTarget({ method: current });
+  };
+
+  useEffect(() => {
+    setTarget(undefined);
+    setReview(undefined);
+    setSchema(undefined);
+    setSearchOpen(false);
+  }, [activeProjectId]);
+
   const onClearProtos = useCallback(() => {
-    if (!activeProjectId) return;
-    loadedProjectsRef.current.delete(activeProjectId);
-    for (const file of visibleFiles) removeProtoFile(file.path, file.projectId);
-    window.go.main.App.ClearProtoSources(activeProjectId).catch(() => {});
-    clearProtoSourcesForProject(activeProjectId);
-  }, [activeProjectId, visibleFiles, removeProtoFile, clearProtoSourcesForProject]);
+    if (activeProjectId && visibleFiles.length && !loading) setReview({ sources: [] });
+  }, [activeProjectId, visibleFiles, loading]);
 
   useEffect(() => {
     const onImportFile = () => handlersRef.current.handleImportFile();
@@ -330,23 +376,17 @@ export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
   }, [activeProjectId, loading]);
 
   useEffect(() => {
-    const tab = tabs.find((t) => t.id === activeTabId);
-    if (tab?.projectId) {
-      setActiveProjectId(tab.projectId);
-    }
+    if (tabProjectId) setActiveProjectId(tabProjectId);
   }, [activeTabId]);
 
   useEffect(() => {
-    if (!activeProjectId || !activeTabId) return;
-    const tab = tabs.find((t) => t.id === activeTabId);
-    if (tab && !tab.projectId) {
-      updateTab(tab.id, { projectId: activeProjectId });
-    }
-  }, [activeProjectId, activeTabId, tabs, updateTab]);
+    if (activeProjectId && activeTabId && !tabProjectId) updateTab(activeTabId, { projectId: activeProjectId });
+  }, [activeProjectId, activeTabId, tabProjectId, updateTab]);
 
   const handleMethodClick = async (method: ServiceMethod) => {
     if (!activeProjectId) return;
     const tabId = addTab(method);
+    const original = useAppStore.getState().getActiveTab()?.requestBody;
     updateTab(tabId, { projectId: activeProjectId });
     try {
       const template = await window.go.main.App.GetMethodTemplate(
@@ -354,7 +394,8 @@ export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
         method.serviceName,
         method.methodName
       );
-      if (template) {
+      const draft = useAppStore.getState().tabs.find(t => t.id === tabId);
+      if (template && draft && draft.requestBody === original) {
         updateTab(tabId, { requestBody: template });
       }
     } catch {
@@ -362,21 +403,46 @@ export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
     }
   };
 
-  const handleRemoveGroup = (group: ProtoGroup) => {
-    for (const file of group.files) {
-      removeProtoFile(file.path, file.projectId);
-    }
-    if (!activeProjectId) return;
-    window.go.main.App.ListProtoSources(activeProjectId).then((sources) => {
-      if (!sources) return;
-      for (const src of sources) {
-        const srcKey = deriveGroupKey(src.path);
-        if (srcKey === group.groupKey || group.files.some((f) => f.path === src.path)) {
-          window.go.main.App.DeleteProtoSource(src.id).catch(() => {});
-        }
+  const handleRemoveGroup = async (group: ProtoGroup) => {
+    if (!activeProjectId || loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const all = group.fullPath.startsWith("reflection://") ? [] : await fetchProtoSources(activeProjectId);
+      const sources = new Map<string, ProtoImportSource>();
+      for (const file of group.files) {
+        const source = findImportSourceForProto(file.path, all);
+        if (!source) throw new Error(t("protoNav.unavailable"));
+        sources.set(source.path, source);
       }
-    }).catch(() => {});
-    refreshProtoSources(activeProjectId).catch(() => {});
+      if (useAppStore.getState().activeProjectId === activeProjectId) {
+        setReview({ group, sources: [...sources.values()] });
+      }
+    } catch (err) { setError(String(err)); }
+    finally { setLoading(false); }
+  };
+
+  const confirmRemoval = async () => {
+    if (!review || !activeProjectId) return;
+    setReview(undefined);
+    setError(null);
+    setLoading(true);
+    try {
+      if (!review.group) {
+        await window.go.main.App.ClearProtoSources(activeProjectId);
+        loadedProjectsRef.current.delete(activeProjectId);
+        useAppStore.setState(state => ({ protoFiles: state.protoFiles.filter(f => f.projectId !== activeProjectId) }));
+        clearProtoSourcesForProject(activeProjectId);
+        setSearchOpen(false);
+      } else if (review.group.fullPath.startsWith("reflection://")) {
+        removeProtoFile(review.group.fullPath, activeProjectId);
+      } else {
+        const files = await window.go.main.App.RemoveProtoSources(activeProjectId, review.sources);
+        replaceProjectFiles(activeProjectId, files ?? []);
+        await refreshProtoSources(activeProjectId);
+      }
+    } catch (err) { setError(String(err)); }
+    finally { setLoading(false); }
   };
 
   const handleImportFile = async () => {
@@ -426,7 +492,7 @@ export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
       setError(t("decode.selectProjectFirst"));
       return;
     }
-    const tab = tabs.find((t) => t.id === activeTabId);
+    const tab = useAppStore.getState().getActiveTab();
     const address = effectiveAddress(tab?.address || "localhost:50051", useEnvStore.getState().activeEnv);
     if (address.includes("{{")) { setError(t("rpc.missingHost")); return; }
     setError(null);
@@ -476,7 +542,9 @@ export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
       <ProjectPicker key={activeProjectId} />
       <SidebarHeader collapsed={collapsed} setCollapsed={setCollapsed} controls="proto-list" label={`Proto (${groups.length})`}>
         <ProtoActions loading={loading} hasFiles={visibleFiles.length > 0} importFile={handleImportFile}
-          importDir={handleImportDir} reflection={handleReflection} reload={handleReload} clear={onClearProtos} />
+          importDir={handleImportDir} reflection={handleReflection} reload={handleReload} clear={onClearProtos}
+          search={() => { setCollapsed(false); setSearchOpen(collapsed || !searchOpen); }}
+          locate={activeMethod ? locate : undefined} inspect={current ? () => setSchema(current) : undefined} />
       </SidebarHeader>
 
       {!collapsed && changes && (
@@ -496,7 +564,10 @@ export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
         </div>
       )}
 
-      <div id="proto-list" className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain", collapsed && "hidden")}>
+      {!collapsed && searchOpen && (
+        <ProtoSearch files={visibleFiles} onOpen={handleMethodClick} onInspect={setSchema} onClose={() => setSearchOpen(false)} />
+      )}
+      <div id="proto-list" className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain", (collapsed || searchOpen) && "hidden")}>
         {groups.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-[var(--text-muted)] text-xs px-4 text-center gap-2">
             <FolderOpen size={32} className="opacity-30" />
@@ -507,12 +578,23 @@ export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
             <ProtoGroupNode
               key={group.groupKey}
               group={group}
+              current={current}
+              target={target}
+              inspect={setSchema}
               onMethodClick={handleMethodClick}
               onRemove={() => handleRemoveGroup(group)}
             />
           ))
         )}
       </div>
+      {activeProjectId && schema && <MethodSchemaDialog projectId={activeProjectId} method={schema} onClose={() => setSchema(undefined)} />}
+      {review && <ConfirmDialog
+        title={t(review.group ? "protoNav.remove" : "services.clearAll")}
+        message={review.group ? <>
+          <p>{t("protoNav.sources")}</p>
+          {review.sources.map(source => <code className="mt-2 block break-all" key={source.path}>{source.path}</code>)}
+        </> : t("protoNav.clear", { count: groups.length })}
+        onCancel={() => setReview(undefined)} onConfirm={confirmRemoval} />}
     </div>
   );
 }

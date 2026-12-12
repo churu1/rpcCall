@@ -1,4 +1,5 @@
 import { type ReactNode } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { useTranslation } from "react-i18next";
 import { Button } from "./Button";
 
@@ -23,22 +24,19 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const { t } = useTranslation();
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onClick={onCancel}>
-      <div
-        className="w-[360px] max-w-[90vw] rounded-xl border border-[var(--line-soft)] bg-[var(--surface-0)] p-4 shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-2 text-sm font-semibold text-[var(--text-strong)]">{title}</div>
-        <div className="mb-4 text-xs leading-relaxed text-[var(--text-muted)]">{message}</div>
-        <div className="flex justify-end gap-2">
-          <Button onClick={onCancel} variant="ghost">
-            {cancelLabel ?? t("common.cancel")}
-          </Button>
-          <Button onClick={onConfirm} variant={variant}>
-            {confirmLabel ?? t("common.confirm")}
-          </Button>
-        </div>
-      </div>
-    </div>
+    <Dialog.Root open onOpenChange={open => { if (!open) onCancel(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/40" />
+        <Dialog.Content data-confirm-dialog aria-describedby={undefined}
+          className="fixed left-1/2 top-1/2 z-[60] flex max-h-[90vh] w-[420px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-xl border border-[var(--line-soft)] bg-[var(--surface-0)] p-4 shadow-xl">
+          <Dialog.Title className="text-sm font-semibold text-[var(--text-strong)]">{title}</Dialog.Title>
+          <div className="min-h-0 overflow-auto break-words text-xs leading-relaxed text-[var(--text-muted)]">{message}</div>
+          <div className="flex justify-end gap-2">
+            <Button onClick={onCancel} variant="ghost">{cancelLabel ?? t("common.cancel")}</Button>
+            <Button onClick={onConfirm} variant={variant}>{confirmLabel ?? t("common.confirm")}</Button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

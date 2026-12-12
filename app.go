@@ -209,42 +209,16 @@ func (a *App) ListServicesViaReflection(projectID, address string) ([]models.Ser
 	return result, err
 }
 
+func (a *App) GetMethodSchema(projectID, serviceName, methodName string) (*grpclib.MethodSchema, error) {
+	return a.caller.MethodSchema(projectID, serviceName, methodName)
+}
+
 func (a *App) GetMethodTemplate(projectID, serviceName, methodName string) string {
-	projectID = strings.TrimSpace(projectID)
-	if projectID == "" {
+	md, err := a.caller.FindMethodDescriptor(projectID, serviceName, methodName)
+	if err != nil {
 		return "{\n  \n}"
 	}
-	for _, fds := range a.parser.GetAllFileDescriptorsByProject(projectID) {
-		for _, svc := range fds.GetServices() {
-			if svc.GetFullyQualifiedName() == serviceName || svc.GetName() == serviceName {
-				for _, md := range svc.GetMethods() {
-					if md.GetName() == methodName {
-						return grpclib.GenerateDefaultJSON(md.GetInputType())
-					}
-				}
-			}
-		}
-	}
-	if a.reflection != nil {
-		if svcDesc := a.reflection.GetServiceDescriptor(projectID, serviceName); svcDesc != nil {
-			for _, md := range svcDesc.GetMethods() {
-				if md.GetName() == methodName {
-					return grpclib.GenerateDefaultJSON(md.GetInputType())
-				}
-			}
-		}
-		for _, svcDesc := range a.reflection.GetAllServiceDescriptors(projectID) {
-			if svcDesc.GetName() != serviceName && svcDesc.GetFullyQualifiedName() != serviceName {
-				continue
-			}
-			for _, md := range svcDesc.GetMethods() {
-				if md.GetName() == methodName {
-					return grpclib.GenerateDefaultJSON(md.GetInputType())
-				}
-			}
-		}
-	}
-	return "{\n  \n}"
+	return grpclib.GenerateDefaultJSON(md.GetInputType())
 }
 
 func (a *App) SelectCertFile() (string, error) {
@@ -531,6 +505,18 @@ func (a *App) ListProtoSources(projectID string) ([]history.SavedProtoSource, er
 }
 
 func (a *App) LoadSavedProtos(projectID string) ([]models.ProtoFile, error) {
+	return a.loadProjectExcept(projectID, nil)
+}
+
+// RemoveProtoSources parses the remaining imports before committing a removal.
+func (a *App) RemoveProtoSources(projectID string, reviewed []history.SavedProtoSource) ([]models.ProtoFile, error) {
+	if len(reviewed) == 0 {
+		return nil, fmt.Errorf("sources are required")
+	}
+	return a.loadProjectExcept(projectID, reviewed)
+}
+
+func (a *App) loadProjectExcept(projectID string, reviewed []history.SavedProtoSource) ([]models.ProtoFile, error) {
 	if a.history == nil {
 		return nil, nil
 	}
@@ -550,7 +536,14 @@ func (a *App) LoadSavedProtos(projectID string) ([]models.ProtoFile, error) {
 
 	next := grpclib.NewProtoParser()
 	var allFiles []models.ProtoFile
+	excluded := make(map[int64]bool, len(reviewed))
+	for _, src := range reviewed {
+		excluded[src.ID] = true
+	}
 	for _, src := range sources {
+		if excluded[src.ID] {
+			continue
+		}
 		var files []models.ProtoFile
 		var parseErr error
 		switch src.SourceType {
@@ -579,6 +572,11 @@ func (a *App) LoadSavedProtos(projectID string) ([]models.ProtoFile, error) {
 		}
 		allFiles = append(allFiles, files...)
 	}
+	if len(reviewed) > 0 {
+		if err := a.history.DeleteProtoSources(projectID, reviewed); err != nil {
+			return nil, err
+		}
+	}
 	a.parser.ReplaceProject(projectID, next)
 	a.rememberSources(projectID)
 	logger.Info("loaded %d proto files from %d saved sources", len(allFiles), len(sources))
@@ -594,14 +592,17 @@ func (a *App) DeleteProtoSource(id int64) error {
 
 func (a *App) ClearProtoSources(projectID string) error {
 	if a.history == nil {
-		return nil
+		return fmt.Errorf("history unavailable")
+	}
+	if err := a.history.ClearProtoSources(projectID); err != nil {
+		return err
 	}
 	a.reflection.ClearProject(projectID)
 	a.parser.ClearProject(projectID)
 	a.protoMu.Lock()
 	delete(a.protoVersions, projectID)
 	a.protoMu.Unlock()
-	return a.history.ClearProtoSources(projectID)
+	return nil
 }
 
 // --- Environments ---
@@ -1176,33 +1177,11 @@ func (a *App) ExportBenchmarkHTML(result models.BenchmarkResult) (string, error)
 }
 
 func (a *App) GetMessageFields(projectID, serviceName, methodName string) []models.FieldInfo {
-	if strings.TrimSpace(projectID) == "" {
+	md, err := a.caller.FindMethodDescriptor(projectID, serviceName, methodName)
+	if err != nil {
 		return nil
 	}
-	fields := a.parser.GetMessageFields(projectID, serviceName, methodName)
-	if fields != nil {
-		return fields
-	}
-	if a.reflection != nil {
-		if svcDesc := a.reflection.GetServiceDescriptor(projectID, serviceName); svcDesc != nil {
-			for _, md := range svcDesc.GetMethods() {
-				if md.GetName() == methodName {
-					return grpclib.ExtractFieldsFromDesc(md.GetInputType())
-				}
-			}
-		}
-		for _, svcDesc := range a.reflection.GetAllServiceDescriptors(projectID) {
-			if svcDesc.GetName() != serviceName && svcDesc.GetFullyQualifiedName() != serviceName {
-				continue
-			}
-			for _, md := range svcDesc.GetMethods() {
-				if md.GetName() == methodName {
-					return grpclib.ExtractFieldsFromDesc(md.GetInputType())
-				}
-			}
-		}
-	}
-	return fields
+	return grpclib.ExtractFieldsFromDesc(md.GetInputType())
 }
 
 func (a *App) GetMessageTypeFields(projectID, messageType, protoPath string) []models.FieldInfo {

@@ -1,4 +1,32 @@
 {
+  "protoNav": {
+    "search": "搜索 Proto",
+    "hint": "目录、服务或方法",
+    "locate": "定位当前方法",
+    "schema": "查看字段定义",
+    "current": "当前方法的字段定义",
+    "missing": "当前标签的方法不在此项目中。",
+    "clear": "清空该项目的 {{count}} 个 Proto 分组？只移除导入记录，磁盘上的文件会保留。",
+    "remove": "移除导入来源",
+    "sources": "以下来源及其所有子目录将从项目中移除，磁盘上的文件会保留。",
+    "unavailable": "找不到对应来源，请先重新加载。",
+    "noMatch": "未找到匹配的方法",
+    "results": "匹配 {{count}} 个方法",
+    "more": "显示更多",
+    "input": "请求",
+    "output": "响应",
+    "back": "返回上一级",
+    "filter": "搜索字段名、编号、类型或注释",
+    "empty": "此消息没有字段",
+    "noFields": "未找到匹配的字段",
+    "self": "引用自身",
+    "loading": "正在读取定义…",
+    "expand": "展开所有方法",
+    "collapse": "收起所有方法",
+    "copy": "复制方法路径",
+    "copied": "已复制",
+    "copyFail": "无法复制，请手动选择路径。"
+  },
   "app": {
     "title": "RpcCall"
   },

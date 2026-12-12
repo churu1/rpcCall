@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/Button";
 import { openSavedRequest } from "@/lib/request-runner";
 import { reorderIDs } from "@/lib/collection-requests";
 import { cn } from "@/lib/utils";
-import { CollectionDialog } from "./CollectionDialog";
+import "@/i18n/collection";
+import { ModalDialog } from "@/components/ui/ModalDialog";
 import { SaveRequestDialog, syncSavedRequest } from "./SaveRequestDialog";
 import { RunCollectionDialog } from "./RunCollectionDialog";
 import { ManageCollectionsDialog, deleteCollections } from "./ManageCollectionsDialog";
@@ -341,7 +342,7 @@ function ManageDialog({ modal, close, onCreated }: {
   }
 
   return (
-    <CollectionDialog title={title} onClose={close} busy={busy}>
+    <ModalDialog title={title} onClose={close} busy={busy}>
       <div className="space-y-3 p-4">
         {deleting ? (
           <p className="break-words">{isRequest(modal.item)
@@ -360,6 +361,6 @@ function ManageDialog({ modal, close, onCreated }: {
           </Button>
         </div>
       </div>
-    </CollectionDialog>
+    </ModalDialog>
   );
 }

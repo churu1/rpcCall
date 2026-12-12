@@ -146,7 +146,7 @@ function createTab(method?: ServiceMethod): Tab {
   tabCounter++;
   return {
     id: `tab-${tabCounter}`,
-    title: method?.serviceName && method?.methodName ? `${method.serviceName}/${method.methodName}` : "New Request",
+    title: method?.serviceName && method?.methodName ? `${method.serviceName.split('.').pop()}/${method.methodName}` : "New Request",
     address: INITIAL_TAB_ADDRESS,
     method: method ?? null,
     requestBody: "{\n  \n}",

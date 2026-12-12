@@ -43,7 +43,7 @@ window.go={ main:{ App:new Proxy(app,{get:(target,key)=>async (...args)=>target[
 window.runtime={EventsOn:()=>()=>{}, EventsOff:()=>{}};
 """#
 
-let scenarios = try ["collections"].map {
+let scenarios = try ["collections","proto"].map {
     try String(contentsOfFile: "tests/ui/\($0).js", encoding: .utf8)
 }.joined(separator: "\n")
 let checks = #"""
@@ -88,7 +88,7 @@ let checks = #"""
     proto.click();
     await wait(()=>list.clientHeight && tree.clientHeight);
   } else {
-    check(proto.parentElement.querySelectorAll("button").length===6,"Default Proto toolbar lost an action");
+    check(proto.parentElement.querySelectorAll("button").length>=6,"Default Proto toolbar lost an action");
   }
   const edit = () => picker.querySelector('button[title="重命名项目"]').click();
   const input = () => picker.querySelector("input");
@@ -121,7 +121,7 @@ let checks = #"""
     tree.clientHeight > 50, "Favorites pushed the service tree out of view");
   bounded();
   const empty = panel.offsetHeight;
-  const dialog = () => find("[data-collection-dialog]");
+  const dialog = () => find("[data-modal-dialog]");
   const save = () => dialog()?.querySelector("button.ui-btn-primary");
   const close = async () => {
     dialog().querySelector('button[aria-label="关闭"]').click();

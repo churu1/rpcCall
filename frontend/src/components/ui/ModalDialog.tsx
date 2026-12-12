@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { IconButton } from "@/components/ui/IconButton";
 import { cn } from "@/lib/utils";
-import "@/i18n/collection";
 
 interface Props {
   title: string;
@@ -14,18 +13,18 @@ interface Props {
   className?: string;
 }
 
-export function CollectionDialog({ title, children, onClose, busy, className }: Props) {
+export function ModalDialog({ title, children, onClose, busy, className }: Props) {
   const { t } = useTranslation();
   return (
     <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
         <Dialog.Content
-          data-collection-dialog
+          data-modal-dialog
           aria-describedby={undefined}
           onPointerDownOutside={event => event.preventDefault()}
           onOpenAutoFocus={event => {
-            const field = (event.target as HTMLElement).querySelector("input");
+            const field = (event.target as HTMLElement).querySelector<HTMLInputElement>('input:not([type="checkbox"]):not([type="radio"]):not(:disabled)');
             if (field) { event.preventDefault(); field.focus(); field.select(); }
           }}
           className={cn(

@@ -4,7 +4,7 @@ import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useAppStore } from "@/store/app-store";
-import { CollectionDialog } from "./CollectionDialog";
+import { ModalDialog } from "@/components/ui/ModalDialog";
 
 export async function deleteCollections(reviewed: AppCollection[]) {
   await window.go.main.App.DeleteCollections(reviewed);
@@ -49,7 +49,7 @@ export function ManageCollectionsDialog({ collections, refresh, onClose }: Props
   }
 
   return (
-    <CollectionDialog title={t(review ? "collection:confirmDelete" : "collection:manage")} busy={busy}
+    <ModalDialog title={t(review ? "collection:confirmDelete" : "collection:manage")} busy={busy}
       className="w-[520px]" onClose={onClose}>
       <div className="shrink-0 space-y-2 border-b border-[var(--line-soft)] p-3">
         {review ? <p className="text-[var(--state-error)]">{t("collection:deleteReview")}</p> : <>
@@ -97,6 +97,6 @@ export function ManageCollectionsDialog({ collections, refresh, onClose }: Props
           <Trash2 size={12} />{t(review ? "collection:confirmDelete" : "collection:deleteSelected")}
         </Button>
       </div>
-    </CollectionDialog>
+    </ModalDialog>
   );
 }

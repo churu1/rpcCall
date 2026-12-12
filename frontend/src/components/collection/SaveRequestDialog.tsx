@@ -8,7 +8,7 @@ import { Select } from "@/components/ui/Select";
 import { IconButton } from "@/components/ui/IconButton";
 import { assertionKinds, parseAssertions, statusCodes, validAssertion, type Assertion } from "@/lib/collection-assertions";
 import { savedRequestFromTab, linkedTabUpdate } from "@/lib/collection-requests";
-import { CollectionDialog } from "./CollectionDialog";
+import { ModalDialog } from "@/components/ui/ModalDialog";
 
 // Updating the saved record must not replace edits in other tabs linked to it.
 export function syncSavedRequest(saved: SavedRequest) {
@@ -91,7 +91,7 @@ export function SaveRequestDialog({ onClose, request }: Props) {
   };
 
   return (
-    <CollectionDialog title={t("saveRequest.title")} busy={saving} onClose={onClose} className="w-[540px]">
+    <ModalDialog title={t("saveRequest.title")} busy={saving} onClose={onClose} className="w-[540px]">
       <div className="flex min-h-0 flex-col gap-3 overflow-y-auto p-4">
         <label className="space-y-1">
           <span>{t("saveRequest.requestName")}</span>
@@ -143,7 +143,7 @@ export function SaveRequestDialog({ onClose, request }: Props) {
             ? t(changedCollection ? "collection:updateAndMove" : "collection:update") : t("saveRequest.save")}
         </Button>
       </div>
-    </CollectionDialog>
+    </ModalDialog>
   );
 }
 

@@ -1,4 +1,32 @@
 {
+  "protoNav": {
+    "search": "Search Proto",
+    "hint": "Directory, service or method",
+    "locate": "Locate active method",
+    "schema": "Inspect fields",
+    "current": "Inspect active method",
+    "missing": "The active method is not in this project.",
+    "clear": "Clear {{count}} Proto groups from this project? Files on disk will be kept.",
+    "remove": "Remove import sources",
+    "sources": "These sources and their subdirectories will be removed from the project. Files on disk will be kept.",
+    "unavailable": "Reload the project to refresh its sources.",
+    "noMatch": "No matching methods",
+    "results": "{{count}} matching methods",
+    "more": "Show more",
+    "input": "Request",
+    "output": "Response",
+    "back": "Go back",
+    "filter": "Filter by name, number, type or comment",
+    "empty": "This message has no fields",
+    "noFields": "No matching fields",
+    "self": "Self reference",
+    "loading": "Reading schema…",
+    "expand": "Expand all methods",
+    "collapse": "Collapse all methods",
+    "copy": "Copy method path",
+    "copied": "Copied",
+    "copyFail": "Could not copy. Select the path manually."
+  },
   "app": {
     "title": "RpcCall"
   },

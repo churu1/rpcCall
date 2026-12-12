@@ -44,38 +44,40 @@ func (c *Caller) findMethodDescriptor(projectID, serviceName, methodName string)
 	if strings.TrimSpace(projectID) == "" {
 		return nil, fmt.Errorf("projectId is required")
 	}
+	// Saved requests from older versions may contain an unqualified service.
+	// Never let iteration order decide which package receives a request.
+	var services []*desc.ServiceDescriptor
 	for _, fd := range c.parser.GetAllFileDescriptorsByProject(projectID) {
-		for _, svc := range fd.GetServices() {
-			if svc.GetFullyQualifiedName() == serviceName || svc.GetName() == serviceName {
-				for _, md := range svc.GetMethods() {
-					if md.GetName() == methodName {
-						return md, nil
-					}
-				}
-			}
-		}
+		services = append(services, fd.GetServices()...)
 	}
-
 	if c.reflection != nil {
-		if svcDesc := c.reflection.GetServiceDescriptor(projectID, serviceName); svcDesc != nil {
-			for _, md := range svcDesc.GetMethods() {
-				if md.GetName() == methodName {
-					return md, nil
-				}
-			}
+		services = append(services, c.reflection.GetAllServiceDescriptors(projectID)...)
+	}
+	var candidate *desc.MethodDescriptor
+	ambiguous := false
+	for _, svc := range services {
+		if svc.GetFullyQualifiedName() != serviceName && svc.GetName() != serviceName {
+			continue
 		}
-		for _, svcDesc := range c.reflection.GetAllServiceDescriptors(projectID) {
-			if svcDesc.GetName() != serviceName && svcDesc.GetFullyQualifiedName() != serviceName {
-				continue
-			}
-			for _, md := range svcDesc.GetMethods() {
-				if md.GetName() == methodName {
-					return md, nil
-				}
-			}
+		method := svc.FindMethodByName(methodName)
+		if method == nil {
+			continue
+		}
+		if svc.GetFullyQualifiedName() == serviceName {
+			return method, nil
+		}
+		if candidate == nil {
+			candidate = method
+		} else if candidate.GetFullyQualifiedName() != method.GetFullyQualifiedName() {
+			ambiguous = true
 		}
 	}
-
+	if ambiguous {
+		return nil, fmt.Errorf("ambiguous service %s/%s in project %s: select a fully qualified service", serviceName, methodName, projectID)
+	}
+	if candidate != nil {
+		return candidate, nil
+	}
 	return nil, fmt.Errorf("method %s/%s not found in project %s", serviceName, methodName, projectID)
 }
 

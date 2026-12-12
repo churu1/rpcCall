@@ -1,3 +1,20 @@
+declare interface MethodSchema {
+  input: string;
+  output: string;
+  comment: string;
+  messages: Record<string, {
+    number: number;
+    name: string;
+    jsonName: string;
+    type: string;
+    rule: string;
+    oneof: string;
+    comment: string;
+    message: string;
+    values?: string[];
+  }[]>;
+}
+
 declare interface AIConfig {
   endpoint: string;
   apiKey: string;
@@ -363,6 +380,7 @@ interface Window {
         OpenProtoFileDialog: (projectId: string) => Promise<any[] | null>;
         OpenProtoDirDialog: (projectId: string) => Promise<any[] | null>;
         ListServicesViaReflection: (projectId: string, address: string) => Promise<any[]>;
+        GetMethodSchema: (projectId: string, serviceName: string, methodName: string) => Promise<MethodSchema>;
         GetMethodTemplate: (projectId: string, serviceName: string, methodName: string) => Promise<string>;
         ValidateRequestBody: (req: GrpcRequest) => Promise<RequestValidationError[] | null>;
         PrepareRequest: (req: GrpcRequest) => Promise<GrpcRequest>;
@@ -396,6 +414,7 @@ interface Window {
         DeleteProtoProject: (projectId: string) => Promise<void>;
         LoadSavedProtos: (projectId: string) => Promise<any[] | null>;
         ListProtoSources: (projectId: string) => Promise<{ id: number; projectId: string; sourceType: string; path: string; importPaths: string[]; createdAt: string }[] | null>;
+        RemoveProtoSources: (projectId: string, sources: import("@/lib/proto-import-groups").ProtoImportSource[]) => Promise<import("@/store/app-store").ProtoFile[] | null>;
         DeleteProtoSource: (id: number) => Promise<void>;
         ClearProtoSources: (projectId: string) => Promise<void>;
         StartBenchmark: (req: GrpcRequest, cfg: BenchmarkConfig) => Promise<void>;

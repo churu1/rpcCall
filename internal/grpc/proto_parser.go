@@ -345,7 +345,7 @@ func extractServices(fd *desc.FileDescriptor) []models.ServiceDefinition {
 				mt = models.MethodTypeClientStreaming
 			}
 			sd.Methods = append(sd.Methods, models.ServiceMethod{
-				ServiceName:    svc.GetName(),
+				ServiceName:    svc.GetFullyQualifiedName(),
 				MethodName:     method.GetName(),
 				FullName:       method.GetFullyQualifiedName(),
 				MethodType:     mt,

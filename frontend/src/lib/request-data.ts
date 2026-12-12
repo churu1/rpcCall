@@ -37,13 +37,21 @@ export function savedFields(req: SavedRequest): Draft {
 }
 
 export function findMethod(files: ProtoFile[], projectId: string, req: Pick<SavedRequest,"serviceName"|"methodName">): ServiceMethod | undefined {
+  let candidate: ServiceMethod | undefined;
+  let ambiguous = false;
   for (const file of files) {
     if (file.projectId !== projectId) continue;
     for (const service of file.services ?? []) {
-      const method = service.methods?.find(m => (m.serviceName === req.serviceName || service.fullName === req.serviceName) && m.methodName === req.methodName);
-      if (method) return method;
+      const method = service.methods?.find(m => m.methodName === req.methodName);
+      if (!method) continue;
+      const fullName = service.fullName || method.serviceName;
+      if (fullName === req.serviceName) return method;
+      if (fullName.split(".").pop() !== req.serviceName) continue;
+      if (candidate && candidate.serviceName !== fullName) ambiguous = true;
+      else candidate = method;
     }
   }
+  return ambiguous ? undefined : candidate;
 }
 
 function toDraft(tab: Tab) {
