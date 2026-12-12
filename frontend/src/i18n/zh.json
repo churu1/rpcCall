@@ -46,6 +46,18 @@
     "missing": "该条历史记录已不存在，请刷新。",
     "done": "完成"
   },
+  "compare": {
+    "only": "只看差异",
+    "identical": "内容相同",
+    "previous": "上一页",
+    "next": "下一页",
+    "approx": "部分内容按位置对齐",
+    "chunks": "超长文本按字符块对比，序号为块号",
+    "headers": "响应头",
+    "trailers": "尾部元数据",
+    "errors": "错误",
+    "requestMeta": "请求元数据"
+  },
   "app": {
     "title": "RpcCall"
   },

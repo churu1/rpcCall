@@ -46,6 +46,18 @@
     "missing": "Entry no longer available. Refresh history.",
     "done": "Done"
   },
+  "compare": {
+    "only": "Changes only",
+    "identical": "No differences",
+    "previous": "Previous page",
+    "next": "Next page",
+    "approx": "Some ranges aligned by position",
+    "chunks": "Large text compared in numbered chunks",
+    "headers": "Headers",
+    "trailers": "Trailers",
+    "errors": "Errors",
+    "requestMeta": "Request metadata"
+  },
   "app": {
     "title": "RpcCall"
   },
