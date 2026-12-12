@@ -601,11 +601,6 @@ export function RequestEditor() {
               setBodyJsonError(null);
               setBodyValidationErrors([]);
             }}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault();
-              }
-            }}
             diagnostics={bodyValidationErrors}
             placeholder='{\n  "field": "value"\n}'
           />

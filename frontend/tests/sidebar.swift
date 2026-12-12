@@ -19,7 +19,12 @@ localStorage.setItem("rpccall:request-drafts:v1",JSON.stringify({
 let folders = 0, requestsLoaded = 0;
 let created, saved, renamed;
 const projects = [{id:"sample",name:"Sample"}, {id:"other",name:"Other"}];
+const guardedEnv = {id:7,name:"GuardedLocal",color:"",isProduction:true,variables:{host:"127.0.0.1:1"}};
+let activeEnv = null;
 const app = {
+  ListEnvironments: () => [guardedEnv],
+  GetActiveEnvironment: () => activeEnv,
+  SetActiveEnvironment: id => {activeEnv=id ? guardedEnv : null;},
   ListProtoProjects: () => projects,
   RenameProtoProject: (id,name) => renamed = {id,name},
   CreateProtoProject: name => ({id:"new",name}),
@@ -43,7 +48,7 @@ window.go={ main:{ App:new Proxy(app,{get:(target,key)=>async (...args)=>target[
 window.runtime={EventsOn:()=>()=>{}, EventsOff:()=>{}};
 """#
 
-let scenarios = try ["collections","proto","history","diff","tabs"].map {
+let scenarios = try ["collections","proto","history","diff","tabs","production"].map {
     try String(contentsOfFile: "tests/ui/\($0).js", encoding: .utf8)
 }.joined(separator: "\n")
 let checks = #"""

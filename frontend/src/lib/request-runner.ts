@@ -80,7 +80,7 @@ function checkCancelled(signal: AbortSignal) {
   if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
 }
 
-export async function executeRequest(request: GrpcRequest, signal: AbortSignal, tabId?: string, onMessage?: (msg: string) => void) {
+export async function executeRequest(request: GrpcRequest, review: CallReview, signal: AbortSignal, tabId?: string, onMessage?: (msg: string) => void) {
   checkCancelled(signal);
   const app = window.go.main.App;
   const errors = await app.ValidateRequestBody(request) ?? [];
@@ -96,7 +96,7 @@ export async function executeRequest(request: GrpcRequest, signal: AbortSignal, 
   const off = streaming && onMessage ? window.runtime.EventsOn("stream:message:" + request.requestId, onMessage) : undefined;
   signal.addEventListener("abort", cancel, { once: true });
   try {
-    return await app.InvokeRPC(request);
+    return await app.InvokeRPC(request, review);
   } finally {
     off?.();
     signal.removeEventListener("abort", cancel);
@@ -104,8 +104,13 @@ export async function executeRequest(request: GrpcRequest, signal: AbortSignal, 
   }
 }
 
-export async function runSavedRequest(req: SavedRequest, signal: AbortSignal, env = useEnvStore.getState().activeEnv) {
+export async function runSavedRequest(req: SavedRequest, signal: AbortSignal, env: Environment | null, confirmed?: Environment) {
   checkCancelled(signal);
   const request = await prepareRequest({ ...savedFields(req), ...await replayMethod(req) }, env);
-  return executeRequest(request, signal);
+  if (env !== useEnvStore.getState().activeEnv || (env?.isProduction && confirmed !== env)) {
+    throw new Error("环境已变更，请重试 / Environment changed. Retry the request.");
+  }
+  const {projectId,address,serviceName,methodName} = request;
+  return executeRequest(request, { environmentId:env?.id ?? 0, confirmedProduction:!!confirmed?.isProduction,
+    targets:[{projectId,address,serviceName,methodName}] }, signal);
 }

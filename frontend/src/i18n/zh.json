@@ -67,6 +67,17 @@
     "history": "历史区高度",
     "resize": "拖动或使用方向键调整，双击恢复默认值"
   },
+  "callReview": {
+    "rpc": "确认发送生产请求",
+    "chain": "确认执行生产链式调用",
+    "metadata": "确认刷新生产环境 Metadata",
+    "reflection": "确认连接生产反射服务",
+    "note": "当前环境已标记为生产。请核对本次调用的目标。",
+    "send": "确认执行",
+    "noSource": "此配置缺少可重放的来源请求。",
+    "changed": "当前环境或请求已变化，请重新操作。",
+    "invalidTarget": "目标地址为空或包含未解析的变量。"
+  },
   "app": {
     "title": "RpcCall"
   },

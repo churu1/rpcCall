@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Edit2, Plus, RefreshCw, Save, ShieldCheck, ShieldOff, Trash2, X } from "lucide-react";
-import { type MetadataEntry } from "@/store/app-store";
+import { useCallReview } from "@/hooks/useCallReview";
+import { useEnvStore } from "@/store/env-store";
+import { useAppStore, type MetadataEntry } from "@/store/app-store";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -13,6 +15,7 @@ interface Props {
 
 export function MetadataProfileBar({ address }: Props) {
   const { t } = useTranslation();
+  const {review,reviewDialog} = useCallReview();
   const [profiles, setProfiles] = useState<MetadataProfile[]>([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
@@ -53,7 +56,13 @@ export function MetadataProfileBar({ address }: Props) {
     setLoading(true);
     setMessage("");
     try {
-      await window.go.main.App.RefreshMetadataProfileByID(profile.id);
+      const source = profile.sourceRequest;
+      if (!source?.projectId || !source.methodName || !source.serviceName || !source.address) {
+        throw new Error(t("callReview.noSource"));
+      }
+      const approval = await review("metadata", [source], useEnvStore.getState().activeEnv, useAppStore.getState().activeTabId);
+      if (!approval) return;
+      await window.go.main.App.RefreshMetadataProfileByID(profile.id,approval);
       await load();
       setMessage(t("metadataProfile.refreshed"));
       window.dispatchEvent(new CustomEvent("rpccall:metadata-profile-changed", { detail: { address } }));
@@ -150,6 +159,7 @@ export function MetadataProfileBar({ address }: Props) {
 
   return (
     <div className="group/profile relative m-2 rounded-lg border border-[var(--line-soft)] bg-[var(--surface-1)] px-2 py-2">
+      {reviewDialog}
       <div className="flex items-center gap-2">
         {activeProfile.enabled ? (
           <ShieldCheck size={14} className="text-[var(--state-success)]" />

@@ -29,6 +29,19 @@ declare interface AddressTLSSettings {
   caPath: string;
 }
 
+declare interface CallTarget {
+  address: string;
+  projectId: string;
+  serviceName: string;
+  methodName: string;
+}
+
+declare interface CallReview {
+  environmentId: number;
+  confirmedProduction: boolean;
+  targets: CallTarget[];
+}
+
 declare interface GrpcRequest {
   requestId: string;
   methodType: string;
@@ -379,12 +392,12 @@ interface Window {
       App: {
         OpenProtoFileDialog: (projectId: string) => Promise<any[] | null>;
         OpenProtoDirDialog: (projectId: string) => Promise<any[] | null>;
-        ListServicesViaReflection: (projectId: string, address: string) => Promise<any[]>;
+        ListServicesViaReflection: (projectId: string, address: string, review: CallReview) => Promise<any[]>;
         GetMethodSchema: (projectId: string, serviceName: string, methodName: string) => Promise<MethodSchema>;
         GetMethodTemplate: (projectId: string, serviceName: string, methodName: string) => Promise<string>;
         ValidateRequestBody: (req: GrpcRequest) => Promise<RequestValidationError[] | null>;
         PrepareRequest: (req: GrpcRequest) => Promise<GrpcRequest>;
-        InvokeRPC: (req: GrpcRequest) => Promise<GrpcResponse>;
+        InvokeRPC: (req: GrpcRequest, review: CallReview) => Promise<GrpcResponse>;
         CancelRequest: (id: string) => Promise<void>;
         StorageError: () => Promise<string>;
         CheckProtoChanges: (projectId: string) => Promise<{changed: boolean; warnings: string[] | null}>;
@@ -448,8 +461,8 @@ interface Window {
         SetMetadataProfileEnabledByID: (id: number, enabled: boolean) => Promise<void>;
         DeleteMetadataProfile: (address: string) => Promise<void>;
         DeleteMetadataProfileByID: (id: number) => Promise<void>;
-        RefreshMetadataProfile: (address: string) => Promise<MetadataProfile | null>;
-        RefreshMetadataProfileByID: (id: number) => Promise<MetadataProfile | null>;
+        RefreshMetadataProfile: (address: string, review: CallReview) => Promise<MetadataProfile | null>;
+        RefreshMetadataProfileByID: (id: number, review: CallReview) => Promise<MetadataProfile | null>;
         GetMessageFields: (projectId: string, serviceName: string, methodName: string) => Promise<FieldInfo[] | null>;
         GetMessageTypeFields: (projectId: string, messageType: string, protoPath: string) => Promise<FieldInfo[] | null>;
         ListMessageTypeOptions: (projectId: string) => Promise<MessageTypeOption[] | null>;
@@ -457,7 +470,7 @@ interface Window {
         GetAllMessageTypes: (projectId: string) => Promise<string[] | null>;
         ExportWorkspace: () => Promise<string>;
         ImportWorkspace: () => Promise<void>;
-        InvokeChain: (requestId: string, steps: ChainStep[]) => Promise<ChainResult>;
+        InvokeChain: (requestId: string, steps: ChainStep[], review: CallReview) => Promise<ChainResult>;
         SaveChainTemplate: (name: string, stepsJson: string) => Promise<ChainTemplate | null>;
         ListChainTemplates: () => Promise<ChainTemplate[] | null>;
         UpdateChainTemplate: (id: number, name: string, stepsJson: string) => Promise<void>;

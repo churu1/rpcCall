@@ -1,5 +1,7 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
+import { useEnvStore } from "@/store/env-store";
+import { useCallReview } from "@/hooks/useCallReview";
 import { useAppStore, type ChainStepConfig } from "@/store/app-store";
 import { loadProject, newRequestId } from "@/lib/request-runner";
 import { Plus, Trash2, Play, Loader2, ChevronDown, Save, FolderOpen, X } from "lucide-react";
@@ -15,6 +17,12 @@ export function ChainEditor() {
   const { t } = useTranslation();
   const { tabs, activeTabId, updateTab, protoFiles } = useAppStore();
   const requestId = useRef("");
+  const { review, reviewDialog } = useCallReview();
+  useEffect(() => () => {
+    const id = requestId.current;
+    requestId.current = "";
+    if (id) void window.go.main.App.CancelRequest(id);
+  }, []);
   const tab = tabs.find((t) => t.id === activeTabId);
 
   const allServices = useMemo(() => {
@@ -151,7 +159,7 @@ export function ChainEditor() {
     requestId.current = id;
     setRunning(true);
     setError(null);
-    updateTab(activeTabId, { chainResults: [] });
+    const env = useEnvStore.getState().activeEnv;
 
     const stepHandler = (r: ChainStepResult) => {
       const current = useAppStore.getState().tabs.find((t) => t.id === activeTabId);
@@ -187,7 +195,10 @@ export function ChainEditor() {
       }));
       await Promise.all([...new Set(chainSteps.map(s => s.projectId).filter(Boolean))].map(pid => loadProject(pid)));
       if (requestId.current !== id) return;
-      const result = await window.go.main.App.InvokeChain(id, chainSteps);
+      const approval = await review("chain", chainSteps, env, activeTabId);
+      if (!approval || requestId.current !== id) return;
+      updateTab(activeTabId, {chainResults:[]});
+      const result = await window.go.main.App.InvokeChain(id, chainSteps, approval);
       updateTab(activeTabId, { chainResults: result.steps || [] });
       document.dispatchEvent(new CustomEvent("rpccall:show-chain-results"));
     } catch (e: unknown) {
@@ -197,10 +208,11 @@ export function ChainEditor() {
       requestId.current = "";
       setRunning(false);
     }
-  }, [steps, tab, activeTabId, updateTab]);
+  }, [steps, tab, activeTabId, updateTab, review]);
 
   return (
     <div className="flex flex-col gap-3 p-3 text-xs bg-[var(--surface-1)] h-full overflow-auto">
+      {reviewDialog}
       <div className="flex items-center justify-between">
         <div className="text-[11px] font-medium text-[var(--text-muted)]">
           {t("chain.description")}

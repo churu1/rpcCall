@@ -1,3 +1,4 @@
+import { useCallReview } from "@/hooks/useCallReview";
 import { useEnvStore } from "@/store/env-store";
 import { effectiveAddress, findMethod } from "@/lib/request-data";
 import { loadProject, replaceProjectFiles } from "@/lib/request-runner";
@@ -216,6 +217,7 @@ function ProtoGroupNode({
 
 export function ServiceTree({ width, collapsed, setCollapsed }: SidebarSection & { width: number }) {
   const { t } = useTranslation();
+  const {review:reviewCall,reviewDialog} = useCallReview();
   const protoFiles = useAppStore(state => state.protoFiles);
   const activeProjectId = useAppStore(state => state.activeProjectId);
   const activeTabId = useAppStore(state => state.activeTabId);
@@ -493,12 +495,16 @@ export function ServiceTree({ width, collapsed, setCollapsed }: SidebarSection &
       return;
     }
     const tab = useAppStore.getState().getActiveTab();
-    const address = effectiveAddress(tab?.address || "localhost:50051", useEnvStore.getState().activeEnv);
+    const env = useEnvStore.getState().activeEnv;
+    const rawAddress = tab?.address || "localhost:50051";
+    const address = effectiveAddress(rawAddress,env);
     if (address.includes("{{")) { setError(t("rpc.missingHost")); return; }
     setError(null);
     setLoading(true);
     try {
-      const services = await window.go.main.App.ListServicesViaReflection(activeProjectId, address);
+      const approval = await reviewCall("reflection",[{projectId:activeProjectId,address:rawAddress,serviceName:"",methodName:""}],env,activeTabId);
+      if (!approval) return;
+      const services = await window.go.main.App.ListServicesViaReflection(activeProjectId, address, approval);
       if (services && services.length > 0) {
         setCollapsed(false);
         addProtoFile({
@@ -539,6 +545,7 @@ export function ServiceTree({ width, collapsed, setCollapsed }: SidebarSection &
   return (
     <div data-proto-panel className={cn("flex min-h-0 flex-col overflow-hidden bg-[var(--surface-1)]",
       collapsed ? "shrink-0" : "flex-1")}>
+      {reviewDialog}
       <ProjectPicker key={activeProjectId} />
       <SidebarHeader collapsed={collapsed} setCollapsed={setCollapsed} controls="proto-list" label={`Proto (${groups.length})`}>
         <ProtoActions width={width} loading={loading} hasFiles={visibleFiles.length > 0} importFile={handleImportFile}

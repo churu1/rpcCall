@@ -473,6 +473,7 @@ export function CommandPalette() {
 
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
+        if (e.repeat) return;
         if (document.querySelector("[data-decode-panel='true']")) {
           document.dispatchEvent(new CustomEvent("rpccall:decode-run"));
         } else {

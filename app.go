@@ -198,7 +198,14 @@ func (a *App) ParseProtoFiles(projectID string, filePaths []string, importPaths 
 	return a.parser.ParseFilesWithProject(projectID, filePaths, importPaths)
 }
 
-func (a *App) ListServicesViaReflection(projectID, address string) ([]models.ServiceDefinition, error) {
+func (a *App) ListServicesViaReflection(projectID, address string, review CallReview) ([]models.ServiceDefinition, error) {
+	env, err := a.GetActiveEnvironment()
+	if err != nil {
+		return nil, err
+	}
+	if err := review.check(env, []CallTarget{{ProjectID: projectID, Address: address}}); err != nil {
+		return nil, err
+	}
 	logger.Info("ListServicesViaReflection: %s", address)
 	result, err := a.reflection.ListServices(projectID, address)
 	if err != nil {
@@ -260,7 +267,7 @@ func (a *App) ValidateRequestBody(req models.GrpcRequest) []models.RequestValida
 	return a.caller.ValidateRequestJSON(req)
 }
 
-func (a *App) InvokeChain(requestID string, steps []models.ChainStep) (*models.ChainResult, error) {
+func (a *App) InvokeChain(requestID string, steps []models.ChainStep, review CallReview) (*models.ChainResult, error) {
 	if len(steps) == 0 {
 		return nil, fmt.Errorf("no steps provided")
 	}
@@ -279,6 +286,9 @@ func (a *App) InvokeChain(requestID string, steps []models.ChainStep) (*models.C
 
 	re := regexp.MustCompile(`\{\{prev\.([^}]+)\}\}`)
 
+	// Validate every destination before step one can cause a side effect.
+	requests := make([]models.GrpcRequest, len(steps))
+	targets := make([]CallTarget, len(steps))
 	for i, step := range steps {
 		req := models.GrpcRequest{
 			ProjectID:   step.ProjectID,
@@ -299,6 +309,16 @@ func (a *App) InvokeChain(requestID string, steps []models.ChainStep) (*models.C
 		req, err = a.prepareRequest(req, env)
 		if err != nil {
 			return nil, fmt.Errorf("step %d: %w", i+1, err)
+		}
+		requests[i] = req
+		targets[i] = requestTarget(req)
+	}
+	if err := review.check(env, targets); err != nil {
+		return nil, err
+	}
+	for i, req := range requests {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		if i > 0 && prevResponse != nil {
 			req.Body = re.ReplaceAllStringFunc(req.Body, func(match string) string {
@@ -772,70 +792,33 @@ func (a *App) DeleteMetadataProfileByID(id int64) error {
 	return a.history.DeleteMetadataProfileByID(id)
 }
 
-func (a *App) RefreshMetadataProfile(address string) (*history.MetadataProfile, error) {
+func (a *App) RefreshMetadataProfile(address string, review CallReview) (*history.MetadataProfile, error) {
 	if a.history == nil {
-		return nil, nil
+		return nil, fmt.Errorf("history unavailable")
 	}
 	profile, err := a.history.GetMetadataProfile(address)
 	if err != nil || profile == nil {
 		return profile, err
 	}
-	source := profile.SourceRequest
-	req := models.GrpcRequest{
-		ProjectID:   source.ProjectID,
-		Address:     source.Address,
-		ServiceName: source.ServiceName,
-		MethodName:  source.MethodName,
-		Body:        source.Body,
-		Metadata:    source.Metadata,
-		UseTLS:      source.UseTLS,
-		CertPath:    source.CertPath,
-		KeyPath:     source.KeyPath,
-		CaPath:      source.CaPath,
-		TimeoutSec:  source.TimeoutSec,
-	}
-	env, err := a.GetActiveEnvironment()
-	if err != nil {
-		return nil, err
-	}
-	resolveVariables(&req, env)
-
-	var resp *models.GrpcResponse
-	switch source.MethodType {
-	case models.MethodTypeClientStreaming:
-		resp, err = a.caller.InvokeClientStream(req)
-	case models.MethodTypeServerStreaming, models.MethodTypeBidiStreaming:
-		return nil, fmt.Errorf("refresh supports unary and client streaming metadata sources only")
-	default:
-		resp, err = a.caller.InvokeUnary(req)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if resp == nil || resp.StatusCode != "OK" {
-		if resp != nil && resp.Error != "" {
-			return nil, fmt.Errorf("metadata source returned %s: %s", resp.StatusCode, resp.Error)
-		}
-		return nil, fmt.Errorf("metadata source returned %s", resp.StatusCode)
-	}
-
-	metadata, err := applyMetadataMappingsFromBody(resp.Body, profile.Mappings)
-	if err != nil {
-		return nil, err
-	}
-	profile.Metadata = metadata
 	profile.Enabled = true
-	return a.history.SaveMetadataProfile(*profile)
+	return a.refreshProfile(profile, review)
 }
 
-func (a *App) RefreshMetadataProfileByID(id int64) (*history.MetadataProfile, error) {
+func (a *App) RefreshMetadataProfileByID(id int64, review CallReview) (*history.MetadataProfile, error) {
 	if a.history == nil {
-		return nil, nil
+		return nil, fmt.Errorf("history unavailable")
 	}
 	profile, err := a.history.GetMetadataProfileByID(id)
-	if err != nil || profile == nil {
-		return profile, err
+	if err != nil {
+		return nil, err
 	}
+	if profile == nil {
+		return nil, fmt.Errorf("profile no longer exists")
+	}
+	return a.refreshProfile(profile, review)
+}
+
+func (a *App) refreshProfile(profile *history.MetadataProfile, review CallReview) (*history.MetadataProfile, error) {
 	source := profile.SourceRequest
 	req := models.GrpcRequest{
 		ProjectID:   source.ProjectID,
@@ -855,6 +838,12 @@ func (a *App) RefreshMetadataProfileByID(id int64) (*history.MetadataProfile, er
 		return nil, err
 	}
 	resolveVariables(&req, env)
+	if err := review.check(env, []CallTarget{requestTarget(req)}); err != nil {
+		return nil, err
+	}
+	if req.ProjectID == "" || req.MethodName == "" || req.ServiceName == "" {
+		return nil, fmt.Errorf("metadata source is incomplete")
+	}
 
 	var resp *models.GrpcResponse
 	switch source.MethodType {
@@ -868,8 +857,11 @@ func (a *App) RefreshMetadataProfileByID(id int64) (*history.MetadataProfile, er
 	if err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.StatusCode != "OK" {
-		if resp != nil && resp.Error != "" {
+	if resp == nil {
+		return nil, fmt.Errorf("metadata source returned no response")
+	}
+	if resp.StatusCode != "OK" {
+		if resp.Error != "" {
 			return nil, fmt.Errorf("metadata source returned %s: %s", resp.StatusCode, resp.Error)
 		}
 		return nil, fmt.Errorf("metadata source returned %s", resp.StatusCode)

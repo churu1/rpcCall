@@ -124,7 +124,17 @@ func (a *App) CancelRequest(id string) {
 
 // Return the final result through the invoking promise. Only intermediate
 // messages need Wails events, each scoped to one in-flight request.
-func (a *App) InvokeRPC(req models.GrpcRequest) (*models.GrpcResponse, error) {
+func (a *App) InvokeRPC(req models.GrpcRequest, review CallReview) (*models.GrpcResponse, error) {
+	env, err := a.GetActiveEnvironment()
+	if err != nil {
+		return nil, err
+	}
+	if err := review.check(env, []CallTarget{requestTarget(req)}); err != nil {
+		return nil, err
+	}
+	if req.EnvironmentID != review.EnvironmentID || req.IsProduction != review.ConfirmedProduction {
+		return nil, fmt.Errorf("request prepared under a different environment")
+	}
 	ctx, done, err := a.beginCall(req.RequestID)
 	if err != nil {
 		return nil, err

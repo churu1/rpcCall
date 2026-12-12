@@ -36,7 +36,7 @@ const methodTypeI18nKeys: Record<MethodType, string> = {
 export function AddressBar() {
   const { t } = useTranslation();
   const { activeTabId, tabs, updateTab, defaultAddress, setDefaultAddress, clearDefaultAddress } = useAppStore();
-  const { send, stop } = useGrpc();
+  const { send, stop, reviewDialog } = useGrpc();
   const tab = tabs.find((tabItem) => tabItem.id === activeTabId);
 
   const env = useEnvStore(s => s.activeEnv);
@@ -173,6 +173,7 @@ export function AddressBar() {
 
   return (
     <>
+    {reviewDialog}
     <div className="flex items-center gap-2 px-3 py-2 border-b border-[var(--line-soft)] bg-[var(--surface-1)]">
       {methodLabel && (
         <span
@@ -194,7 +195,10 @@ export function AddressBar() {
             placeholder={t("addressBar.placeholder")}
             className="flex-1 h-8 bg-[var(--surface-2)] text-sm px-3 py-1.5 rounded-l-md border border-r-0 border-[var(--line-strong)] focus:outline-none text-[var(--text-normal)] placeholder:text-[var(--text-muted)]"
             onKeyDown={(e) => {
-              if (e.key === "Enter" && tab.method && !tab.isLoading) send();
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.repeat && tab.method && !tab.isLoading) {
+                e.preventDefault();
+                void send();
+              }
             }}
           />
           <button

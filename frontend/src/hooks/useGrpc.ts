@@ -4,11 +4,13 @@ import { useAppStore } from "@/store/app-store";
 import { executeRequest, loadProject, prepareRequest } from "@/lib/request-runner";
 import { evaluateAssertions } from "@/lib/collection-assertions";
 import { findMethod, metadataSource } from "@/lib/request-data";
+import { useCallReview } from "./useCallReview";
 import { useEnvStore } from "@/store/env-store";
 
 export function useGrpc() {
   const calls = useRef(new Map<string, AbortController>());
   const { i18n } = useTranslation();
+  const {review, reviewDialog} = useCallReview();
 
   useEffect(() => {
     const unsubscribe = useAppStore.subscribe((state, prev) => {
@@ -36,10 +38,7 @@ export function useGrpc() {
     const controller = new AbortController();
     const { signal } = controller;
     calls.current.set(tab.id, controller);
-    updateTab(tab.id, {
-      isLoading: true, responseSource: undefined, responseBody: "", responseMetadata: [], responseTrailers: [],
-      statusCode: null, elapsedMs: null, timing: null, assertionResults: undefined,
-    });
+    if (!env?.isProduction) updateTab(tab.id, {isLoading:true});
     let frame = 0;
     try {
       if (tab.metadataJsonError) {
@@ -51,8 +50,15 @@ export function useGrpc() {
       await loadProject(tab.projectId);
       const method = findMethod(useAppStore.getState().protoFiles, tab.projectId, tab.method) ?? tab.method;
       const req = await prepareRequest({ ...tab, method }, env);
+      if (signal.aborted) return;
+      const approval = await review("rpc",[req],env,tab.id);
+      if (!approval || signal.aborted) return;
+      updateTab(tab.id, {
+        isLoading: true, responseSource: undefined, responseBody: "", responseMetadata: [], responseTrailers: [],
+        statusCode: null, elapsedMs: null, timing: null, assertionResults: undefined,
+      });
       const messages: string[] = [];
-      const resp = await executeRequest(req, signal, tab.id, msg => {
+      const resp = await executeRequest(req, approval, signal, tab.id, msg => {
         messages.push(msg);
         if (!frame) frame = requestAnimationFrame(() => {
           frame = 0;
@@ -70,6 +76,8 @@ export function useGrpc() {
       });
     } catch (e) {
       updateTab(tab.id, {
+        responseSource: undefined, responseMetadata: [], responseTrailers: [],
+        elapsedMs: null, timing: null, assertionResults: undefined,
         responseBody: signal.aborted ? i18n.t("rpc.canceled") : "Error: " + (e instanceof Error ? e.message : String(e)),
         statusCode: signal.aborted ? "Canceled" : "ERROR",
       });
@@ -78,7 +86,7 @@ export function useGrpc() {
       calls.current.delete(tab.id);
       updateTab(tab.id, { isLoading: false });
     }
-  }, [i18n]);
+  }, [i18n,review]);
 
-  return { send, stop };
+  return { send, stop, reviewDialog };
 }

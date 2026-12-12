@@ -76,7 +76,7 @@ export function RunCollectionDialog({ collection, onClose }: Props) {
     setError("");
     let completed = 0;
     try {
-      await runCollection(batch, task.signal, (request, signal) => runSavedRequest(request, signal, activeEnv),
+      await runCollection(batch, task.signal, (request, signal) => runSavedRequest(request, signal, activeEnv, confirmed),
         result => {
           completed++;
           setResults(rows => [...rows, result]);

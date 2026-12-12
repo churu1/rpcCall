@@ -67,6 +67,17 @@
     "history": "History panel height",
     "resize": "Drag or use arrow keys to resize. Double-click to reset."
   },
+  "callReview": {
+    "rpc": "Confirm production request",
+    "chain": "Confirm production chain",
+    "metadata": "Confirm production metadata refresh",
+    "reflection": "Confirm production reflection",
+    "note": "This environment is marked as production. Check all destinations before continuing.",
+    "send": "Proceed",
+    "noSource": "No replayable source request is available for this profile.",
+    "changed": "The environment or request changed. Try again.",
+    "invalidTarget": "The destination is empty or contains unresolved variables."
+  },
   "app": {
     "title": "RpcCall"
   },
