@@ -2,6 +2,23 @@ import { useAppStore, type MethodType, type ProtoFile, type ServiceMethod, type 
 import { useEnvStore } from "@/store/env-store";
 import { effectiveAddress, findMethod, requestFromTab, savedFields } from "./request-data";
 
+export async function openProtoMethod(projectId: string, method: ServiceMethod) {
+  const { addTab, updateTab } = useAppStore.getState();
+  const id = addTab(method);
+  updateTab(id, { projectId });
+  const draft = () => useAppStore.getState().tabs.find(tab => tab.id === id);
+  const initial = draft()?.requestBody;
+  try {
+    const template = await window.go.main.App.GetMethodTemplate(projectId, method.serviceName, method.methodName);
+    const current = draft();
+    if (template && current?.projectId === projectId && current.method === method && current.requestBody === initial) {
+      updateTab(id, { requestBody: template });
+    }
+  } catch {
+    // The new tab remains editable without a generated template.
+  }
+}
+
 export function replaceProjectFiles(projectId: string, files: ProtoFile[]) {
   const unique = new Map(files.map(f => [f.path, { ...f, services: (f.services ?? []).map(s => ({ ...s, methods: s.methods ?? [] })) }]));
   useAppStore.setState(state => {

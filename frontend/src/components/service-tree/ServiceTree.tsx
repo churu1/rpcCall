@@ -1,7 +1,7 @@
 import { useCallReview } from "@/hooks/useCallReview";
 import { useEnvStore } from "@/store/env-store";
 import { effectiveAddress, findMethod } from "@/lib/request-data";
-import { loadProject, replaceProjectFiles } from "@/lib/request-runner";
+import { loadProject, openProtoMethod, replaceProjectFiles } from "@/lib/request-runner";
 import { useState, useLayoutEffect, useEffect, useRef, useMemo, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore, type ProtoFile, type ServiceDefinition, type ServiceMethod } from "@/store/app-store";
@@ -228,7 +228,7 @@ export function ServiceTree({ width, collapsed, setCollapsed }: SidebarSection &
   const activeMethod = useAppStore(state => state.tabs.find(tab => tab.id === activeTabId)?.method);
   const {
     setProtoProjects, setActiveProjectId, removeProtoFile, addProtoFile, refreshProtoSources,
-    clearProtoSourcesForProject, addTab, updateTab,
+    clearProtoSourcesForProject, updateTab,
   } = useAppStore.getState();
   const [searchOpen, setSearchOpen] = useState(false);
   const [target, setTarget] = useState<Navigation["target"]>();
@@ -388,24 +388,8 @@ export function ServiceTree({ width, collapsed, setCollapsed }: SidebarSection &
     if (activeProjectId && activeTabId && !tabProjectId) updateTab(activeTabId, { projectId: activeProjectId });
   }, [activeProjectId, activeTabId, tabProjectId, updateTab]);
 
-  const handleMethodClick = async (method: ServiceMethod) => {
-    if (!activeProjectId) return;
-    const tabId = addTab(method);
-    const original = useAppStore.getState().getActiveTab()?.requestBody;
-    updateTab(tabId, { projectId: activeProjectId });
-    try {
-      const template = await window.go.main.App.GetMethodTemplate(
-        activeProjectId,
-        method.serviceName,
-        method.methodName
-      );
-      const draft = useAppStore.getState().tabs.find(t => t.id === tabId);
-      if (template && draft && draft.requestBody === original) {
-        updateTab(tabId, { requestBody: template });
-      }
-    } catch {
-      // template generation failed
-    }
+  const handleMethodClick = (method: ServiceMethod) => {
+    if (activeProjectId) void openProtoMethod(activeProjectId, method);
   };
 
   const handleRemoveGroup = async (group: ProtoGroup) => {

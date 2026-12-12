@@ -142,14 +142,19 @@ export function ChainEditor() {
   };
 
   const handleMethodChange = async (i: number, serviceName: string, methodName: string) => {
-    updateStep(i, { methodName });
-    if (serviceName && methodName) {
-      try {
-        if (!tab?.projectId) return;
-        const template = await window.go.main.App.GetMethodTemplate(tab.projectId, serviceName, methodName);
-        if (template) updateStep(i, { methodName, body: template });
-      } catch { /* ignore */ }
-    }
+    if (!tab || !steps[i]) return;
+    const selected = { ...steps[i], methodName };
+    setSteps(steps.map((step, idx) => idx === i ? selected : step));
+    const projectId = selected.projectId || tab.projectId;
+    if (!projectId || !serviceName || !methodName) return;
+    try {
+      const template = await window.go.main.App.GetMethodTemplate(projectId, serviceName, methodName);
+      const current = useAppStore.getState().tabs.find(t => t.id === tab.id)?.chainSteps;
+      // Editing, replacing or removing a step invalidates its pending template.
+      if (template && current?.[i] === selected) {
+        updateTab(tab.id, { chainSteps: current.map(step => step === selected ? { ...step, body: template } : step) });
+      }
+    } catch { /* Keep the existing body. */ }
   };
 
   const runChain = useCallback(async () => {

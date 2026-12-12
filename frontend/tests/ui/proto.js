@@ -50,6 +50,45 @@
   const row = tree.querySelector('[aria-current="true"]').getBoundingClientRect();
   check(row.top >= tree.getBoundingClientRect().top-1 && row.bottom<=tree.getBoundingClientRect().bottom+1,
     "Locate did not scroll to the selected row");
+  // Open a method with a deliberately delayed template and edit the new draft.
+  let resolveTemplate;
+  app.GetMethodTemplate = () => new Promise(resolve => {resolveTemplate=resolve;});
+  const palette = () => find('input[placeholder="搜索命令、方法或收藏..."]');
+  const hotkey = key => window.dispatchEvent(new KeyboardEvent("keydown",{key,metaKey:true,bubbles:true,cancelable:true}));
+  const tabCount = () => document.querySelectorAll("[data-tab-id]").length;
+  const originalCount = tabCount();
+  hotkey("k");
+  await wait(palette);
+  type(palette(),"Echo");
+  const item = () => [...document.querySelectorAll("[data-index]")].find(row=>
+    [...row.querySelectorAll("span")].some(span=>span.textContent==="Echo"));
+  await wait(item);
+  item().click();
+  await wait(()=>tabCount()===originalCount+1);
+  check(!palette(),"Command palette blocked the editor while loading a template");
+  const editor = () => find("[data-request-panel] textarea");
+  await wait(editor);
+  const draft = '{"edited":true}';
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(editor(),draft);
+  editor().dispatchEvent(new Event("input",{bubbles:true}));
+  resolveTemplate('{"late":true}');
+  // Wait for the deferred Wails promise and the resulting React updates.
+  await new Promise(resolve=>{const ch=new MessageChannel();ch.port1.onmessage=resolve;ch.port2.postMessage(1);});
+  check(editor().value===draft,"Late template overwrote request input");
+  hotkey("w");
+  await wait(()=>tabCount()===originalCount);
+  app.GetMethodTemplate = () => '{"generated":true}';
+  click("搜索 Proto",toolbar);
+  await wait(search);
+  type(search(),"Echo");
+  await wait(()=>search().value==="Echo");
+  key(search(),"Enter");
+  await wait(()=>tabCount()===originalCount+1 && editor()?.value==='{"generated":true}');
+  key(search(),"Escape");
+  await wait(()=>!search());
+  hotkey("w");
+  await wait(()=>tabCount()===originalCount);
+  delete app.GetMethodTemplate;
   let removed = [];
   app.ListServicesViaReflection = () => [{name:"Remote",fullName:"lab.Remote",methods:[]}];
   app.RemoveReflectionSource = (...args) => removed.push(args);

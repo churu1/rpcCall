@@ -31,7 +31,7 @@ import { useFontScaleStore } from "@/store/font-scale-store";
 import { scoreFuzzyText } from "@/lib/fuzzy-search";
 import { useCommandPaletteData, type PaletteMethodItem } from "@/hooks/useCommandPaletteData";
 import { useCollectionSearch } from "@/components/collection/useCollectionSearch";
-import { openSavedRequest } from "@/lib/request-runner";
+import { openProtoMethod, openSavedRequest } from "@/lib/request-runner";
 import { SearchableSelect } from "@/components/ui/SearchableSelect";
 
 interface CommandItem {
@@ -67,7 +67,7 @@ export function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const keyboardNavRef = useRef(false);
-  const { tabs, addTab, activeTabId, activeProjectId, updateTab } = useAppStore();
+  const { tabs, addTab, activeTabId, activeProjectId } = useAppStore();
   const { theme, toggleTheme } = useThemeStore();
   const { increaseFontScale, decreaseFontScale, resetFontScale } = useFontScaleStore();
   const { t } = useTranslation();
@@ -408,23 +408,10 @@ export function CommandPalette() {
     }
   }, [selectedFolderKey, folderGroups, sourcesReady]);
 
-  const openMethod = useCallback(async (item: PaletteMethodItem) => {
-    const tabId = addTab(item.method);
-    updateTab(tabId, { projectId: item.projectId });
-    try {
-      const template = await window.go.main.App.GetMethodTemplate(
-        item.projectId,
-        item.method.serviceName,
-        item.method.methodName
-      );
-      if (template) {
-        updateTab(tabId, { requestBody: template });
-      }
-    } catch {
-      // keep default body if template generation fails
-    }
+  const openMethod = useCallback((item: PaletteMethodItem) => {
     close();
-  }, [addTab, updateTab, close]);
+    void openProtoMethod(item.projectId, item.method);
+  }, [close]);
 
   const executeSelected = useCallback(() => {
     if (selectedIndex < visibleCommands.length) {
