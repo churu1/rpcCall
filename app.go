@@ -216,6 +216,10 @@ func (a *App) ListServicesViaReflection(projectID, address string, review CallRe
 	return result, err
 }
 
+func (a *App) RemoveReflectionSource(projectID, address string) {
+	a.reflection.RemoveAddress(projectID, address)
+}
+
 func (a *App) GetMethodSchema(projectID, serviceName, methodName string) (*grpclib.MethodSchema, error) {
 	return a.caller.MethodSchema(projectID, serviceName, methodName)
 }

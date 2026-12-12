@@ -16,15 +16,20 @@ import (
 	"rpccall/internal/models"
 )
 
+// Each endpoint owns its latest snapshot. When two endpoints expose the
+// same service, removing the newer snapshot reveals the older definition.
+type reflectionSource struct {
+	address  string
+	services map[string]*desc.ServiceDescriptor
+}
+
 type ReflectionClient struct {
-	mu                 sync.RWMutex
-	serviceDescriptors map[string]map[string]*desc.ServiceDescriptor
+	mu      sync.RWMutex
+	sources map[string][]reflectionSource
 }
 
 func NewReflectionClient() *ReflectionClient {
-	return &ReflectionClient{
-		serviceDescriptors: make(map[string]map[string]*desc.ServiceDescriptor),
-	}
+	return &ReflectionClient{sources: make(map[string][]reflectionSource)}
 }
 
 func (r *ReflectionClient) ListServices(projectID, address string) ([]models.ServiceDefinition, error) {
@@ -87,32 +92,59 @@ func (r *ReflectionClient) ListServices(projectID, address string) ([]models.Ser
 		services = append(services, sd)
 	}
 
-	projectID = projectKey(projectID)
+	if len(resolved) > 0 {
+		projectID = projectKey(projectID)
+		r.mu.Lock()
+		r.removeAddressLocked(projectID, address)
+		r.sources[projectID] = append(r.sources[projectID], reflectionSource{address: address, services: resolved})
+		r.mu.Unlock()
+	}
+	return services, nil
+}
+
+func (r *ReflectionClient) removeAddressLocked(projectID, address string) {
+	r.sources[projectID] = slices.DeleteFunc(r.sources[projectID], func(source reflectionSource) bool {
+		return source.address == address
+	})
+	if len(r.sources[projectID]) == 0 {
+		delete(r.sources, projectID)
+	}
+}
+
+func (r *ReflectionClient) RemoveAddress(projectID, address string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.serviceDescriptors[projectID] == nil {
-		r.serviceDescriptors[projectID] = make(map[string]*desc.ServiceDescriptor)
-	}
-	maps.Copy(r.serviceDescriptors[projectID], resolved)
-	return services, nil
+	r.removeAddressLocked(projectKey(projectID), address)
 }
 
 func (r *ReflectionClient) ClearProject(projectID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.serviceDescriptors, projectKey(projectID))
+	delete(r.sources, projectKey(projectID))
 }
 
 func (r *ReflectionClient) GetServiceDescriptor(projectID, fullName string) *desc.ServiceDescriptor {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.serviceDescriptors[projectKey(projectID)][fullName]
+	for _, source := range slices.Backward(r.sources[projectKey(projectID)]) {
+		if svc := source.services[fullName]; svc != nil {
+			return svc
+		}
+	}
+	return nil
 }
 
 func (r *ReflectionClient) GetAllServiceDescriptors(projectID string) []*desc.ServiceDescriptor {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	services := r.serviceDescriptors[projectKey(projectID)]
+	sources := r.sources[projectKey(projectID)]
+	if len(sources) == 0 {
+		return nil
+	}
+	services := make(map[string]*desc.ServiceDescriptor)
+	for _, source := range sources {
+		maps.Copy(services, source.services)
+	}
 	out := make([]*desc.ServiceDescriptor, 0, len(services))
 	for _, key := range slices.Sorted(maps.Keys(services)) {
 		out = append(out, services[key])

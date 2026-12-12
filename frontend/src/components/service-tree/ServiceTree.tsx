@@ -28,7 +28,7 @@ import { findImportSourceForProto, type ProtoImportSource } from "@/lib/proto-im
 
 interface Navigation {
   current?: ServiceMethod;
-  target?: { method: ServiceMethod };
+  target?: { method: ServiceMethod; onLocated: () => void };
   inspect: (method: ServiceMethod) => void;
   onMethodClick: (method: ServiceMethod) => void;
 }
@@ -68,7 +68,10 @@ function ServiceNode({
     if (target) setExpanded(true);
   }, [target]);
   useLayoutEffect(() => {
-    if (target && expanded) selected.current?.scrollIntoView({ block: "nearest" });
+    if (target && expanded && selected.current) {
+      selected.current.scrollIntoView({ block: "nearest" });
+      target.onLocated();
+    }
   }, [target, expanded]);
 
   return (
@@ -276,7 +279,7 @@ export function ServiceTree({ width, collapsed, setCollapsed }: SidebarSection &
     if (!current) { setError(t("protoNav.missing")); return; }
     setCollapsed(false);
     setSearchOpen(false);
-    setTarget({ method: current });
+    setTarget({ method: current, onLocated: () => setTarget(undefined) });
   };
 
   useEffect(() => {
@@ -437,6 +440,7 @@ export function ServiceTree({ width, collapsed, setCollapsed }: SidebarSection &
         clearProtoSourcesForProject(activeProjectId);
         setSearchOpen(false);
       } else if (review.group.fullPath.startsWith("reflection://")) {
+        await window.go.main.App.RemoveReflectionSource(activeProjectId, review.group.fullPath.slice("reflection://".length));
         removeProtoFile(review.group.fullPath, activeProjectId);
       } else {
         const files = await window.go.main.App.RemoveProtoSources(activeProjectId, review.sources);
@@ -571,8 +575,8 @@ export function ServiceTree({ width, collapsed, setCollapsed }: SidebarSection &
         </div>
       )}
 
-      {!collapsed && searchOpen && (
-        <ProtoSearch files={visibleFiles} onOpen={handleMethodClick} onInspect={setSchema} onClose={() => setSearchOpen(false)} />
+      {searchOpen && (
+        <ProtoSearch collapsed={collapsed} files={visibleFiles} onOpen={handleMethodClick} onInspect={setSchema} onClose={() => setSearchOpen(false)} />
       )}
       <div id="proto-list" className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain", (collapsed || searchOpen) && "hidden")}>
         {groups.length === 0 ? (
@@ -598,7 +602,7 @@ export function ServiceTree({ width, collapsed, setCollapsed }: SidebarSection &
       {review && <ConfirmDialog
         title={t(review.group ? "protoNav.remove" : "services.clearAll")}
         message={review.group ? <>
-          <p>{t("protoNav.sources")}</p>
+          <p>{t(review.group.fullPath.startsWith("reflection://") ? "protoNav.removeReflection" : "protoNav.sources")}</p>
           {review.sources.map(source => <code className="mt-2 block break-all" key={source.path}>{source.path}</code>)}
         </> : t("protoNav.clear", { count: groups.length })}
         onCancel={() => setReview(undefined)} onConfirm={confirmRemoval} />}

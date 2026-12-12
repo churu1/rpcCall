@@ -24,6 +24,33 @@ func startTestServer(t *testing.T, s *grpc.Server) string {
 	return lis.Addr().String()
 }
 
+func TestReflectionRemovalIsAddressScoped(t *testing.T) {
+	start := func() string {
+		server := grpc.NewServer()
+		healthpb.RegisterHealthServer(server, health.NewServer())
+		reflection.Register(server)
+		return startTestServer(t, server)
+	}
+	a, b := start(), start()
+	c := NewCaller()
+	for _, source := range [][2]string{{"lab", a}, {"other", b}, {"lab", b}, {"lab", b}} {
+		if _, err := c.reflection.ListServices(source[0], source[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.reflection.RemoveAddress("lab", b)
+	if _, err := c.MethodSchema("lab", "grpc.health.v1.Health", "Check"); err != nil {
+		t.Fatalf("removed a service still present on another endpoint: %v", err)
+	}
+	c.reflection.RemoveAddress("lab", a)
+	if _, err := c.MethodSchema("lab", "grpc.health.v1.Health", "Check"); err == nil {
+		t.Fatal("schema still available after both sources were removed")
+	}
+	if c.reflection.GetServiceDescriptor("other", "grpc.health.v1.Health") == nil {
+		t.Fatal("another project's reflection was removed")
+	}
+}
+
 func TestReflectionIsProjectScoped(t *testing.T) {
 	server := grpc.NewServer()
 	healthpb.RegisterHealthServer(server, health.NewServer())

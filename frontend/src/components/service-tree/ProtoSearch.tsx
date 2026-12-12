@@ -6,6 +6,7 @@ import { IconButton } from "@/components/ui/IconButton";
 import type { ProtoFile, ServiceMethod } from "@/store/app-store";
 
 interface Props {
+  collapsed: boolean;
   files: ProtoFile[];
   onOpen: (method: ServiceMethod) => void;
   onInspect: (method: ServiceMethod) => void;
@@ -14,7 +15,7 @@ interface Props {
 
 const normalize = (s: string) => s.toLowerCase().replace(/[\s._/\\-]+/g, "");
 
-export function ProtoSearch({ files, onOpen, onInspect, onClose }: Props) {
+export function ProtoSearch({ collapsed, files, onOpen, onInspect, onClose }: Props) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(80);
@@ -30,7 +31,7 @@ export function ProtoSearch({ files, onOpen, onInspect, onClose }: Props) {
   }, [entries, query]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className={collapsed ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
       <div className="flex shrink-0 items-center gap-1 p-1">
         <Input autoFocus dense data-proto-search value={query} placeholder={t("protoNav.hint")}
           onChange={e => { setQuery(e.target.value); setLimit(80); }}

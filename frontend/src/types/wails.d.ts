@@ -392,6 +392,7 @@ interface Window {
       App: {
         OpenProtoFileDialog: (projectId: string) => Promise<any[] | null>;
         OpenProtoDirDialog: (projectId: string) => Promise<any[] | null>;
+        RemoveReflectionSource: (projectId: string, address: string) => Promise<void>;
         ListServicesViaReflection: (projectId: string, address: string, review: CallReview) => Promise<any[]>;
         GetMethodSchema: (projectId: string, serviceName: string, methodName: string) => Promise<MethodSchema>;
         GetMethodTemplate: (projectId: string, serviceName: string, methodName: string) => Promise<string>;

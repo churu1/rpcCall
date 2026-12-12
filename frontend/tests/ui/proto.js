@@ -15,6 +15,12 @@
   await wait(search);
   type(search(),"/local.Service1/Echo");
   await wait(()=>find("[data-proto-results]")?.innerText.includes("Echo"));
+  proto.click();
+  await wait(()=>proto.getAttribute("aria-expanded")==="false");
+  check(!search()?.offsetWidth,"Collapsed search is still visible");
+  proto.click();
+  await wait(()=>search()?.offsetWidth);
+  check(search().value==="/local.Service1/Echo","Lost query after collapsing Proto");
   click("查看字段定义",find("[data-proto-results]"));
   await wait(()=>dialog()?.innerText.includes("user_info"));
   check(seen.length===1 && seen[0].join("/")==="sample/local.Service1/Echo","Looked up the wrong descriptor");
@@ -35,18 +41,35 @@
   const menuItem = async label => {
     if (button(label,toolbar)) {click(label,toolbar);return;}
     click("更多操作",toolbar);
-    await wait(()=>button(label,find('[role="dialog"]') || toolbar));
-    click(label,find('[role="dialog"]'));
+    const action = () => button(label,find('[role="dialog"]') || toolbar);
+    await wait(()=>action()?.clientWidth && !action().disabled);
+    action().click();
   };
   await menuItem("定位当前方法");
   await wait(()=>tree.querySelector('[aria-current="true"]')?.offsetHeight);
   const row = tree.querySelector('[aria-current="true"]').getBoundingClientRect();
   check(row.top >= tree.getBoundingClientRect().top-1 && row.bottom<=tree.getBoundingClientRect().bottom+1,
     "Locate did not scroll to the selected row");
+  let removed = [];
+  app.ListServicesViaReflection = () => [{name:"Remote",fullName:"lab.Remote",methods:[]}];
+  app.RemoveReflectionSource = (...args) => removed.push(args);
+  document.dispatchEvent(new Event("rpccall:reflection"));
+  const reflected = () => tree.querySelector('[title="reflection://127.0.0.1:1"]');
+  await wait(reflected);
+  click("移除导入来源",reflected().parentElement);
+  await wait(()=>find("[data-confirm-dialog]")?.innerText.includes("127.0.0.1:1"));
+  click("取消",find("[data-confirm-dialog]"));
+  await wait(()=>!find("[data-confirm-dialog]"));
+  check(reflected() && !removed.length,"Cancel removed reflected definitions");
+  click("移除导入来源",reflected().parentElement);
+  await wait(()=>find("[data-confirm-dialog]")?.innerText.includes("反射缓存"));
+  click("确认",find("[data-confirm-dialog]"));
+  await wait(()=>!reflected());
+  check(removed.length===1 && removed[0].join("/")==="sample/127.0.0.1:1","Reflection cache was not cleared for this endpoint");
   let cleared = 0;
   app.ClearProtoSources = () => cleared++;
-  document.dispatchEvent(new Event("rpccall:clear-protos"));
-  await wait(()=>find("[data-confirm-dialog]"));
+  await menuItem("清除全部");
+  await wait(()=>find("[data-confirm-dialog]")?.innerText.includes("Proto"));
   click("取消",find("[data-confirm-dialog]"));
   await wait(()=>!find("[data-confirm-dialog]"));
   check(!cleared && tree.innerText.includes("Service80"),"Cancel removed sources");

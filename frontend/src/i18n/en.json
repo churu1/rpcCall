@@ -8,6 +8,7 @@
     "missing": "The active method is not in this project.",
     "clear": "Clear {{count}} Proto groups from this project? Files on disk will be kept.",
     "remove": "Remove import sources",
+    "removeReflection": "Remove cached definitions for this endpoint? Other endpoints and local Proto files will be kept.",
     "sources": "These sources and their subdirectories will be removed from the project. Files on disk will be kept.",
     "unavailable": "Reload the project to refresh its sources.",
     "noMatch": "No matching methods",
