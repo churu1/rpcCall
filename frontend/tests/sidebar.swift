@@ -43,6 +43,9 @@ window.go={ main:{ App:new Proxy(app,{get:(target,key)=>async (...args)=>target[
 window.runtime={EventsOn:()=>()=>{}, EventsOff:()=>{}};
 """#
 
+let scenarios = try ["collections"].map {
+    try String(contentsOfFile: "tests/ui/\($0).js", encoding: .utf8)
+}.joined(separator: "\n")
 let checks = #"""
 (async () => {
   const find = s => document.querySelector(s);
@@ -237,6 +240,14 @@ let checks = #"""
   first.querySelector('button[title="运行集合"]').click();
   await wait(()=>dialog()?.innerText.includes("Request 50"));
   await close();
+  const button = (label,scope=document) => [...scope.querySelectorAll("button")]
+    .find(el => el.textContent.trim()===label || el.title===label || el.getAttribute("aria-label")===label);
+  const click = (label,scope) => {
+    const el = button(label,scope);
+    check(el && el.clientWidth && !el.disabled, "Unavailable button: "+label);
+    el.click();
+  };
+  \#(scenarios)
   picker.querySelector('button[title="新建项目"]').click();
   await wait(input);
   type(input(),"New");
@@ -252,7 +263,7 @@ final class Results: NSObject, WKScriptMessageHandler {
     var remaining = 2
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let size = message.webView?.frame.size ?? .zero
-        print("Collection sidebar \(Int(size.width)) × \(Int(size.height))", message.body)
+        print("RpcCall WebKit \(Int(size.width)) × \(Int(size.height))", message.body)
         if message.body as? String != "PASS" { exit(1) }
         remaining -= 1
         if remaining == 0 { exit(0) }

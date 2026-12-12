@@ -1246,6 +1246,7 @@ func (s *Store) GetActiveEnvironment() (*Environment, error) {
 
 type Collection struct {
 	RequestCount int    `json:"requestCount"`
+	RequestIDs   string `json:"requestIds,omitempty"`
 	ID           int64  `json:"id"`
 	Name         string `json:"name"`
 	CreatedAt    string `json:"createdAt"`
@@ -1288,11 +1289,13 @@ func (s *Store) SaveCollection(name string) (*Collection, error) {
 	return &Collection{ID: id, Name: name, CreatedAt: now}, nil
 }
 
+// Keep a stable list of IDs for deletion review without loading request payloads.
+const collectionSummary = `
+	SELECT c.id, c.name, c.created_at, COUNT(r.id), COALESCE(group_concat(r.id ORDER BY r.id), '')
+	FROM collections c LEFT JOIN saved_requests r ON c.id = r.collection_id`
+
 func (s *Store) ListCollections() ([]Collection, error) {
-	rows, err := s.db.Query(`
-		SELECT c.id, c.name, c.created_at, COUNT(r.id)
-		FROM collections c LEFT JOIN saved_requests r ON c.id = r.collection_id
-		GROUP BY c.id ORDER BY c.sort_order, c.created_at, c.id`)
+	rows, err := s.db.Query(collectionSummary + " GROUP BY c.id ORDER BY c.sort_order, c.created_at, c.id")
 	if err != nil {
 		return nil, err
 	}
@@ -1301,7 +1304,7 @@ func (s *Store) ListCollections() ([]Collection, error) {
 	var cols []Collection
 	for rows.Next() {
 		var c Collection
-		if err := rows.Scan(&c.ID, &c.Name, &c.CreatedAt, &c.RequestCount); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.CreatedAt, &c.RequestCount, &c.RequestIDs); err != nil {
 			return nil, err
 		}
 		cols = append(cols, c)
@@ -1323,13 +1326,46 @@ func (s *Store) DeleteCollection(id int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec("DELETE FROM saved_requests WHERE collection_id = ?", id); err != nil {
-		return err
-	}
-	if _, err := tx.Exec("DELETE FROM collections WHERE id = ?", id); err != nil {
+	if err := deleteCollection(tx, id); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// DeleteCollections rejects a stale confirmation, including a request moved
+// into another selected collection or replaced without changing the count.
+func (s *Store) DeleteCollections(reviewed []Collection) error {
+	if len(reviewed) == 0 {
+		return fmt.Errorf("no collections selected")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, expected := range reviewed {
+		var current Collection
+		err := tx.QueryRow(collectionSummary+" WHERE c.id=? GROUP BY c.id", expected.ID).
+			Scan(&current.ID, &current.Name, &current.CreatedAt, &current.RequestCount, &current.RequestIDs)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if err == sql.ErrNoRows || expected != current {
+			return fmt.Errorf("collection changed, review the selection again")
+		}
+		if err := deleteCollection(tx, current.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func deleteCollection(tx *sql.Tx, id int64) error {
+	if _, err := tx.Exec("DELETE FROM saved_requests WHERE collection_id = ?", id); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM collections WHERE id = ?", id)
+	return err
 }
 
 func (s *Store) SaveRequest(req SavedRequest) (*SavedRequest, error) {

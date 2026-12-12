@@ -58,6 +58,59 @@ func TestRenameProtoProjectPreservesReferences(t *testing.T) {
 	}
 }
 
+func TestDeleteCollectionsRequiresReviewedMembershipAndRollsBack(t *testing.T) {
+	s := newTestStore(t)
+	for _, name := range []string{"Empty", "Samples", "Keep"} {
+		if _, err := s.SaveCollection(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func() []Collection {
+		rows, err := s.ListCollections()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	empty := list()
+	removed := saveTestRequest(t, s, SavedRequest{CollectionID: empty[1].ID, Name: "First"})
+	kept := saveTestRequest(t, s, SavedRequest{CollectionID: empty[2].ID, Name: "Safe"})
+	old := list()
+	if err := s.DeleteRequest(removed.ID); err != nil {
+		t.Fatal(err)
+	}
+	replaced := saveTestRequest(t, s, SavedRequest{CollectionID: empty[1].ID, Name: "Replaced"})
+	current := list()
+	renamed := current[1]
+	renamed.Name = "Old name"
+	for _, selection := range [][]Collection{
+		nil, {current[0], current[0]}, {current[0], {ID: 999}},
+		empty[:2], old[:2], {current[0], renamed},
+	} {
+		if err := s.DeleteCollections(selection); err == nil {
+			t.Fatalf("accepted stale or invalid selection: %+v", selection)
+		}
+		if !reflect.DeepEqual(current, list()) {
+			t.Fatal("partially removed a selection")
+		}
+	}
+	if rows, err := s.ListRequests(current[1].ID); err != nil || len(rows) != 1 || rows[0].ID != replaced.ID {
+		t.Fatalf("changed request lost: %+v %v", rows, err)
+	}
+	if err := s.DeleteCollections(current[:2]); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); !reflect.DeepEqual(got, current[2:]) {
+		t.Fatalf("wrong survivors: %+v", got)
+	}
+	if got, err := s.ListRequests(current[1].ID); err != nil || len(got) != 0 {
+		t.Fatalf("orphan: %+v %v", got, err)
+	}
+	if got, err := s.ListRequests(current[2].ID); err != nil || !reflect.DeepEqual(got, []SavedRequest{kept}) {
+		t.Fatalf("unrelated request changed: %+v %v", got, err)
+	}
+}
+
 func TestHistoryPreservesRequestContext(t *testing.T) {
 	s := newTestStore(t)
 	request := models.GrpcRequest{

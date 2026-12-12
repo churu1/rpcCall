@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import * as Popover from "@radix-ui/react-popover";
 import {
   ArrowDown, ArrowUp, ChevronDown, ChevronRight, Ellipsis, FileText, FolderOpen, Pencil,
-  Play, Plus, Search, Trash2, X,
+  ListChecks, Play, Plus, Search, Trash2, X,
 } from "lucide-react";
 import { useAppStore } from "@/store/app-store";
 import { IconButton } from "@/components/ui/IconButton";
@@ -16,10 +16,12 @@ import { cn } from "@/lib/utils";
 import { CollectionDialog } from "./CollectionDialog";
 import { SaveRequestDialog, syncSavedRequest } from "./SaveRequestDialog";
 import { RunCollectionDialog } from "./RunCollectionDialog";
+import { ManageCollectionsDialog, deleteCollections } from "./ManageCollectionsDialog";
 import { useCollectionSearch } from "./useCollectionSearch";
 
 type Item = AppCollection | SavedRequest;
 type Modal = { type: "name"; collection?: AppCollection }
+  | { type: "manage" }
   | { type: "edit"; request: SavedRequest }
   | { type: "delete"; item: Item }
   | { type: "run"; collection: AppCollection };
@@ -170,6 +172,12 @@ export function CollectionPanel({ collapsed, setCollapsed, fill }: SidebarSectio
       collapsed ? "shrink-0" : fill ? "flex-1" : "shrink-0 max-h-[40%]")}>
       <SidebarHeader collapsed={collapsed} setCollapsed={setCollapsed} controls="collection-list"
         label={`${t("collections.title")} (${collections.length})`} title={t("collection:help")}>
+        {collections.length > 0 && (
+          <IconButton size="sm" title={t("collection:manage")} aria-label={t("collection:manage")}
+            className={smallIcon} onClick={() => setModal({ type: "manage" })}>
+            <ListChecks size={14} />
+          </IconButton>
+        )}
         <IconButton size="sm" title={t("collection:search")} aria-label={t("collection:search")}
           className={smallIcon} tone={searchOpen ? "primary" : "neutral"} onClick={() => {
             setSearchOpen(collapsed || !searchOpen);
@@ -229,6 +237,7 @@ export function CollectionPanel({ collapsed, setCollapsed, fill }: SidebarSectio
           );
         })}
       </div>
+      {modal?.type === "manage" && <ManageCollectionsDialog collections={collections} refresh={changed} onClose={() => setModal(undefined)} />}
       {modal?.type === "edit" && <SaveRequestDialog request={modal.request} onClose={() => setModal(undefined)} />}
       {modal?.type === "run" && <RunCollectionDialog collection={modal.collection} onClose={() => setModal(undefined)} />}
       {modal && (modal.type === "name" || modal.type === "delete") && (
@@ -316,13 +325,14 @@ function ManageDialog({ modal, close, onCreated }: {
         else { await app.SaveCollection(name.trim()); onCreated(); }
       } else {
         const item = modal.item;
-        const { tabs, clearCollectionLink } = useAppStore.getState();
-        if (isRequest(item)) await app.DeleteSavedRequest(item.id);
-        else await app.DeleteCollection(item.id);
-        for (const tab of tabs) {
-          if (isRequest(item) ? tab.collectionRequestId === item.id : tab.savedRequest?.collectionId === item.id) {
-            clearCollectionLink(tab.id);
+        if (isRequest(item)) {
+          await app.DeleteSavedRequest(item.id);
+          const { tabs, clearCollectionLink } = useAppStore.getState();
+          for (const tab of tabs) {
+            if (tab.collectionRequestId === item.id) clearCollectionLink(tab.id);
           }
+        } else {
+          await deleteCollections([item]);
         }
       }
       changed();

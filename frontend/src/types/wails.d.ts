@@ -175,6 +175,7 @@ declare interface Environment {
 
 declare interface AppCollection {
   requestCount: number;
+  requestIds?: string;
   id: number;
   name: string;
   createdAt: string;
@@ -415,6 +416,7 @@ interface Window {
         ListCollections: () => Promise<AppCollection[] | null>;
         UpdateCollection: (id: number, name: string) => Promise<void>;
         DeleteCollection: (id: number) => Promise<void>;
+        DeleteCollections: (reviewed: AppCollection[]) => Promise<void>;
         SaveRequestToCollection: (req: SavedRequest) => Promise<SavedRequest | null>;
         ListCollectionRequests: (collectionId: number) => Promise<SavedRequest[] | null>;
         DeleteSavedRequest: (id: number) => Promise<void>;

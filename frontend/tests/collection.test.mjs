@@ -51,6 +51,29 @@ test("legacy saved requests have no assertions, malformed configurations fail cl
   }
 });
 
+test("field operators distinguish presence, string/array containment and numeric comparisons", () => {
+  const checks = (body, rules) => evaluateAssertions(JSON.stringify(rules), {...response, body}).map(x => x.passed);
+  const more = [
+    assertRule("exists", "", "data[0].extra"), assertRule("exists", "", "data[0].ok"),
+    assertRule("absent", "", "data[0].missing"), assertRule("absent", "", "data[0].count"),
+    assertRule("contains", "abc", "data[0].note"), assertRule("contains", "xyz", "data[0].note"),
+    assertRule("gt", "122", "data[0].id"), assertRule("lte", "0", "data[0].count"),
+  ];
+  assert.deepEqual(checks(response.body, more), [true,true,true,false,true,false,true,true]);
+  assert.deepEqual(checks('{"a":[false,0,{"x":2}]}', [
+    assertRule("contains", "false", "a"), assertRule("contains", '{"x":2}', "a"), assertRule("contains", '"0"', "a"),
+  ]), [true,true,false]);
+  assert.deepEqual(checks('{"id":"9223372036854775807","n":0.5,"flag":true}', [
+    assertRule("gt", "9223372036854775806", "id"), assertRule("lt", "9223372036854775807", "id"),
+    assertRule("gte", "0.5", "n"), assertRule("gt", "0", "flag"),
+  ]), [true,false,true,false]);
+  assert.deepEqual(checks("not-json", [assertRule("absent", "", "x")]), [false]);
+  assert.deepEqual(checks('{"n":"a"}\n---\n{"n":"b"}', [assertRule("contains","b","[1].n")]), [true]);
+  for (const rule of [assertRule("gt","NaN","x"), assertRule("exists","","bad["), assertRule("contains","","x")]) {
+    assert.equal(parseAssertions(JSON.stringify([rule])), null);
+  }
+});
+
 test("reorder handles up/down, rejects stale targets and does not mutate source", () => {
   const rows = [4,2,1].map(id => ({id}));
   assert.deepEqual(reorderIDs(rows, 4, 1), [2,1,4]);
@@ -120,6 +143,23 @@ test("cancelling the running request never starts the next one or reports a fals
   }, result => done.push(result));
   assert.equal(started, 1);
   assert.deepEqual(done, []);
+});
+
+test("stop on first failure respects selected order and failed IDs even with duplicate names", async () => {
+  const selection = [4,3,1].map(id => ({...reqs[0], id, name: "Same"}));
+  const done = [], calls = [];
+  await runCollection(selection, new AbortController().signal, async req => {
+    calls.push(req.id);
+    if (req.id===3) throw Error("failed");
+    return response;
+  }, row=>done.push(row),"zh",true);
+  assert.deepEqual(calls,[4,3]);
+  assert.deepEqual(done.filter(row=>!row.passed).map(row=>row.requestId),[3]);
+  const report = JSON.parse(formatCollectionReport({
+    collection:"C",startedAt:"now",total:selection.length,stopped:true,results:done,
+  },"json"));
+  assert.deepEqual([report.passed,report.failed,report.skipped],[1,1,1]);
+  assert.equal("requestId" in report.results[0], false);
 });
 
 test("renaming or copying a favorite refreshes the automatic tab title but preserves manual names", () => {

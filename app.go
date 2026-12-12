@@ -678,6 +678,13 @@ func (a *App) DeleteCollection(id int64) error {
 	return a.history.DeleteCollection(id)
 }
 
+func (a *App) DeleteCollections(reviewed []history.Collection) error {
+	if a.history == nil {
+		return fmt.Errorf("collection storage is unavailable")
+	}
+	return a.history.DeleteCollections(reviewed)
+}
+
 func (a *App) SaveRequestToCollection(req history.SavedRequest) (*history.SavedRequest, error) {
 	if a.history == nil {
 		return nil, nil

@@ -4,8 +4,10 @@ export const statusCodes = [
   "Unimplemented", "Internal", "Unavailable", "DataLoss", "Unauthenticated",
 ];
 
+export const assertionKinds = ["status", "field", "exists", "absent", "contains", "gt", "gte", "lt", "lte", "latency"] as const;
+
 export interface Assertion {
-  kind: "status" | "field" | "latency";
+  kind: typeof assertionKinds[number];
   value: string;
   path?: string;
 }
@@ -58,13 +60,61 @@ function expectedValue(value: string): unknown {
 }
 
 export function validAssertion(rule: Assertion): boolean {
-  if (!rule || typeof rule.value !== "string" || !rule.value.trim()) return false;
+  if (!rule || typeof rule.value !== "string") return false;
+  if (rule.kind !== "exists" && rule.kind !== "absent" && !rule.value.trim()) return false;
   switch (rule.kind) {
     case "status": return statusCodes.includes(rule.value);
     case "latency": return /^\d+$/.test(rule.value) && Number.isSafeInteger(Number(rule.value));
-    case "field": return typeof rule.path === "string" && !!pathParts(rule.path.trim());
-    default: return false;
+    default:
+      if (!assertionKinds.includes(rule.kind) || typeof rule.path !== "string" || !pathParts(rule.path.trim())) return false;
+      return !(rule.kind in operators) || numeric(rule.value) !== null;
   }
+}
+
+const operators = { gt: ">", gte: "≥", lt: "<", lte: "≤" };
+
+// Protobuf int64/uint64 values are normally decimal strings. Keep them exact.
+function numeric(value: unknown): number | bigint | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value)) ? value : null;
+  }
+  if (typeof value !== "string" || !/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value.trim())) return null;
+  const text = value.trim();
+  if (/^-?\d+$/.test(text)) return BigInt(text);
+  return numeric(Number(text));
+}
+
+function checkField(rule: Assertion, body: unknown, zh: boolean): Check {
+  const path = rule.path!.trim();
+  const actual = fieldAt(body, path);
+  const value = expectedValue(rule.value);
+  let test: boolean;
+  let label: string;
+  switch (rule.kind) {
+    case "exists":
+    case "absent":
+      test = rule.kind === "exists" ? actual !== undefined : actual === undefined;
+      label = rule.kind === "exists" ? (zh ? "存在" : "exists") : (zh ? "不存在" : "is absent");
+      break;
+    case "contains":
+      test = typeof actual === "string" ? actual.includes(rule.value)
+        : Array.isArray(actual) && actual.some(item => sameValue(item, value));
+      label = (zh ? "包含 " : "contains ") + rule.value;
+      break;
+    case "gt": case "gte": case "lt": case "lte": {
+      const left = numeric(actual), right = numeric(rule.value);
+      test = left !== null && right !== null && (rule.kind === "gt" ? left > right : rule.kind === "gte" ? left >= right
+        : rule.kind === "lt" ? left < right : left <= right);
+      label = operators[rule.kind] + " " + rule.value;
+      break;
+    }
+    default:
+      test = sameValue(actual, value);
+      label = "= " + rule.value;
+  }
+  const tip = body === undefined ? (zh ? "（响应不是有效 JSON）" : " (invalid JSON)")
+    : actual === undefined && !test ? (zh ? "（字段不存在）" : " (missing)") : "";
+  return { passed: body !== undefined && test, message: path + " " + label + tip };
 }
 
 export function parseAssertions(raw: string): Assertion[] | null {
@@ -86,7 +136,7 @@ export function evaluateAssertions(raw: string, response: ResponseData, language
   if (!rules) return [{ passed: false, message: zh ? "断言配置无效" : "Invalid assertions" }];
   let body: unknown;
   let singleStreamMessage = false;
-  if (rules.some(r => r.kind === "field")) {
+  if (rules.some(r => r.kind !== "latency" && r.kind !== "status")) {
     const delimiter = "\n---\n";
     const stream = methodType === "server_streaming" || methodType === "bidi_streaming";
     try {
@@ -101,20 +151,18 @@ export function evaluateAssertions(raw: string, response: ResponseData, language
         return { passed: response.statusCode === rule.value, message: (zh ? "状态码" : "Status") + " = " + rule.value };
       case "latency":
         return { passed: response.elapsedMs <= Number(rule.value), message: (zh ? "耗时" : "Latency") + " ≤ " + rule.value + " ms" };
-      case "field": {
+      default: {
         const path = rule.path!.trim();
         // A single streamed message appears as an object in the tree but can also be asserted by index.
         const indexed = singleStreamMessage && /^\$?\[0\]/.test(path);
-        const actual = fieldAt(indexed ? [body] : body, path);
-        const passed = sameValue(actual, expectedValue(rule.value));
-        const tip = actual === undefined ? (zh ? "（字段不存在）" : " (missing)") : "";
-        return { passed, message: path + " = " + rule.value + tip };
+        return checkField(rule, indexed ? [body] : body, zh);
       }
     }
   });
 }
 
 export interface BatchResult {
+  requestId: number;
   name: string;
   method: string;
   statusCode: string;
@@ -130,10 +178,11 @@ export async function runCollection(
   invoke: (request: SavedRequest, signal: AbortSignal) => Promise<GrpcResponse>,
   onResult: (result: BatchResult) => void,
   language = "zh",
+  stopOnFailure = false,
 ) {
   for (const request of requests) {
     if (signal.aborted) return;
-    const label = { name: request.name, method: request.serviceName + "/" + request.methodName };
+    const label = { requestId: request.id, name: request.name, method: request.serviceName + "/" + request.methodName };
     let result: BatchResult;
     try {
       const response = await invoke(request, signal);
@@ -149,5 +198,6 @@ export async function runCollection(
       result = { ...label, statusCode: "ERROR", elapsedMs: 0, checks: [], passed: false, error: String(err) };
     }
     onResult(result);
+    if (stopOnFailure && !result.passed) return;
   }
 }

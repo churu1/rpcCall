@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { IconButton } from "@/components/ui/IconButton";
-import { parseAssertions, statusCodes, validAssertion, type Assertion } from "@/lib/collection-assertions";
+import { assertionKinds, parseAssertions, statusCodes, validAssertion, type Assertion } from "@/lib/collection-assertions";
 import { savedRequestFromTab, linkedTabUpdate } from "@/lib/collection-requests";
 import { CollectionDialog } from "./CollectionDialog";
 
@@ -129,7 +129,7 @@ export function SaveRequestDialog({ onClose, request }: Props) {
               remove={() => setRules(rules.filter((_, i) => i !== index))}
             />
           ))}
-          {rules?.some(r => r.kind === "field") && (
+          {rules?.some(r => r.kind !== "status" && r.kind !== "latency") && (
             <p className="text-[11px] text-[var(--text-muted)]">{t("collection:ruleHint")}</p>
           )}
           {invalid && <p className="text-[var(--state-error)]">{t("collection:invalid")}</p>}
@@ -157,18 +157,19 @@ function RuleEditor({ rule, update, remove }: {
     <div className="flex items-center gap-2">
       <Select dense value={rule.kind} aria-label={t("collection:rules")} onChange={e => {
         const kind = e.target.value as Assertion["kind"];
-        update({ kind, value: kind === "status" ? "OK" : kind === "latency" ? "500" : "" });
+        update({ kind, path: kind === "status" || kind === "latency" ? undefined : rule.path,
+          value: kind === "status" ? "OK" : kind === "latency" ? "500" : "" });
       }}>
-        {(["status", "field", "latency"] as const).map(kind => <option key={kind} value={kind}>{t("collection:" + kind)}</option>)}
+        {assertionKinds.map(kind => <option key={kind} value={kind}>{t("collection:" + kind)}</option>)}
       </Select>
-      {rule.kind === "field" && (
+      {rule.kind !== "status" && rule.kind !== "latency" && (
         <Input dense value={rule.path ?? ""} placeholder={t("collection:path")} onChange={e => update({ ...rule, path: e.target.value })} />
       )}
       {rule.kind === "status" ? (
         <Select dense className="min-w-0 flex-1" value={rule.value} aria-label={t("collection:value")} onChange={e => update({ ...rule, value: e.target.value })}>
           {statusCodes.map((code, i) => <option key={code} value={code}>{i} · {code}</option>)}
         </Select>
-      ) : (
+      ) : rule.kind !== "exists" && rule.kind !== "absent" && (
         <Input dense type={rule.kind === "latency" ? "number" : "text"} min={0} value={rule.value}
           placeholder={t("collection:value")} onChange={e => update({ ...rule, value: e.target.value })} />
       )}
