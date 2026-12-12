@@ -1,4 +1,5 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
+import { useAppStore } from "@/store/app-store";
 import { RefreshCw, Trash2, CheckCircle2, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
@@ -15,6 +16,8 @@ interface Props {
 
 export function DecodeHistoryPanel({ onSelect, embedded = false }: Props) {
   const { t } = useTranslation();
+  const projects = useAppStore(state => state.protoProjects);
+  const projectNames = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects]);
   const [entries, setEntries] = useState<DecodeHistoryEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
@@ -80,6 +83,7 @@ export function DecodeHistoryPanel({ onSelect, embedded = false }: Props) {
     const q = query.trim();
     if (!q) return true;
     const text = [
+      projectNames.get(entry.projectId) || "",
       entry.projectName || "",
       entry.projectId || "",
       entry.serviceName,
@@ -185,7 +189,7 @@ export function DecodeHistoryPanel({ onSelect, embedded = false }: Props) {
                     </span>
                   </div>
                   <div className="mt-0.5 flex items-center text-[10px] text-[var(--text-muted)]">
-                    <span className="truncate max-w-[120px]">{entry.projectName || entry.projectId || "-"}</span>
+                    <span className="truncate max-w-[120px]">{projectNames.get(entry.projectId) || entry.projectName || entry.projectId || "-"}</span>
                     <span className="mx-1">·</span>
                     <span className="truncate">{entry.detectedEncoding || entry.inputEncoding}</span>
                     <span className="mx-1">·</span>

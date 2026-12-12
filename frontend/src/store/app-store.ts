@@ -115,6 +115,7 @@ interface AppState {
   removeProtoFile: (path: string, projectId?: string) => void;
   clearProtoFiles: () => void;
   setProtoProjects: (projects: ProtoProject[]) => void;
+  renameProtoProject: (project: ProtoProject) => void;
   setActiveProjectId: (projectId: string | null) => void;
   refreshProtoSources: (projectId: string) => Promise<void>;
   ensureProtoSources: (projectIds: string[]) => Promise<void>;
@@ -247,6 +248,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   clearProtoFiles: () => set({ protoFiles: [] }),
   setProtoProjects: (projects) => set({ protoProjects: projects ?? [] }),
+  renameProtoProject: (project) => set(state => ({
+    protoProjects: state.protoProjects.map(p => p.id === project.id ? project : p),
+    protoFiles: state.protoFiles.map(file => file.projectId === project.id ? { ...file, projectName: project.name } : file),
+  })),
   setActiveProjectId: (projectId) => set({ activeProjectId: projectId }),
 
   refreshProtoSources: async (projectId) => {

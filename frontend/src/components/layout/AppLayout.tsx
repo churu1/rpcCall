@@ -6,6 +6,7 @@ import { Sun, Moon, Keyboard, Languages, Sparkles, HelpCircle } from "lucide-rea
 import { IconButton } from "@/components/ui/IconButton";
 import { Card } from "@/components/ui/Card";
 import { TabBar } from "./TabBar";
+import { useSidebarSection } from "./SidebarHeader";
 import { ServiceTree } from "@/components/service-tree/ServiceTree";
 import { AddressBar } from "@/components/connection/AddressBar";
 import { RequestEditor } from "@/components/editor/RequestEditor";
@@ -25,6 +26,8 @@ export function AppLayout() {
   const [storageIssue, setStorageIssue] = useState("");
   const [isResizing, setIsResizing] = useState(false);
   const sidebarRef = useRef<HTMLDivElement>(null);
+  const proto = useSidebarSection("proto");
+  const collections = useSidebarSection("collections");
   const { t, i18n } = useTranslation();
 
   const handleMouseDown = useCallback(() => {
@@ -161,10 +164,8 @@ export function AppLayout() {
           className="bg-[var(--color-sidebar)] border-r border-[var(--line-soft)] shrink-0 flex flex-col overflow-hidden"
           style={{ width: sidebarWidth }}
         >
-          <div className="flex-1 min-h-0 overflow-auto">
-            <ServiceTree />
-          </div>
-          <CollectionPanel />
+          <ServiceTree {...proto} />
+          <CollectionPanel {...collections} fill={proto.collapsed} />
         </div>
 
         {/* Resize handle */}

@@ -7,6 +7,57 @@ import (
 	"rpccall/internal/models"
 )
 
+func TestRenameProtoProjectPreservesReferences(t *testing.T) {
+	s := newTestStore(t)
+	project, err := s.CreateProtoProject("Original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateProtoProject("Other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveProtoSource(project.ID, "file", "/sample.proto", nil); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.SaveCollection("Saved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := saveTestRequest(t, s, SavedRequest{CollectionID: c.ID, Name: "Echo", ProjectID: project.ID})
+	if err := s.Save(models.GrpcRequest{ProjectID: project.ID}, models.GrpcResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	want := *project
+	want.Name = "新名字"
+	for _, name := range []string{"  新名字  ", "新名字"} {
+		got, err := s.RenameProtoProject(project.ID, name)
+		if err != nil || got == nil || *got != want {
+			t.Fatalf("rename = %+v, %v, want %+v", got, err, want)
+		}
+	}
+	for _, tc := range [][2]string{{project.ID, " "}, {project.ID, " Other "}, {" ", "Name"}, {"missing", "Name"}} {
+		if _, err := s.RenameProtoProject(tc[0], tc[1]); err == nil {
+			t.Fatalf("accepted invalid rename %q", tc)
+		}
+	}
+	projects, err := s.ListProtoProjects()
+	if err != nil || len(projects) != 2 || (projects[0] != want && projects[1] != want) {
+		t.Fatalf("stored projects = %+v, %v", projects, err)
+	}
+	if next, err := s.CreateProtoProject("Original"); err != nil || next == nil || next.ID == project.ID {
+		t.Fatalf("reusing the old name must allocate another ID: %+v, %v", next, err)
+	}
+	if sources, err := s.ListProtoSources(project.ID); err != nil || len(sources) != 1 || sources[0].Path != "/sample.proto" {
+		t.Fatalf("sources = %+v, %v", sources, err)
+	}
+	if rows, err := s.ListRequests(c.ID); err != nil || len(rows) != 1 || rows[0] != saved {
+		t.Fatalf("saved requests = %+v, %v", rows, err)
+	}
+	if detail, err := s.GetDetail(1); err != nil || detail == nil || detail.ProjectID != project.ID {
+		t.Fatalf("history = %+v, %v", detail, err)
+	}
+}
+
 func TestHistoryPreservesRequestContext(t *testing.T) {
 	s := newTestStore(t)
 	request := models.GrpcRequest{

@@ -504,6 +504,13 @@ func (a *App) CreateProtoProject(name string) (*history.ProtoProject, error) {
 	return a.history.CreateProtoProject(name)
 }
 
+func (a *App) RenameProtoProject(projectID, name string) (*history.ProtoProject, error) {
+	if a.history == nil {
+		return nil, fmt.Errorf("project storage is unavailable")
+	}
+	return a.history.RenameProtoProject(projectID, name)
+}
+
 func (a *App) DeleteProtoProject(projectID string) error {
 	if a.history == nil {
 		return nil

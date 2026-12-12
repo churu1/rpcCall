@@ -9,21 +9,14 @@ import {
   ChevronRight,
   ChevronDown,
   ChevronsUpDown,
-  Plus,
-  Check,
   FolderOpen,
   Package,
-  Import,
-  FolderSearch,
-  Wifi,
-  Trash2,
-  Loader2,
   X,
   RefreshCw,
 } from "lucide-react";
-import { IconButton } from "@/components/ui/IconButton";
-import { Input } from "@/components/ui/Input";
-import { Button } from "@/components/ui/Button";
+import { SidebarHeader, type SidebarSection } from "@/components/layout/SidebarHeader";
+import { ProjectPicker } from "./ProjectPicker";
+import { ProtoActions } from "./ProtoActions";
 
 function MethodTypeTag({ type }: { type: string }) {
   const colors: Record<string, string> = {
@@ -187,11 +180,10 @@ function ProtoGroupNode({
   );
 }
 
-export function ServiceTree() {
+export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
   const { t } = useTranslation();
   const {
     protoFiles,
-    protoProjects,
     activeProjectId,
     setProtoProjects,
     setActiveProjectId,
@@ -209,9 +201,6 @@ export function ServiceTree() {
   const [error, setError] = useState<string | null>(null);
   const [changes, setChanges] = useState(false);
   const [warnings, setWarnings] = useState<string[]>([]);
-  const [showCreateProject, setShowCreateProject] = useState(false);
-  const [newProjectName, setNewProjectName] = useState("");
-  const [creatingProject, setCreatingProject] = useState(false);
   const loadedRef = useRef(false);
   const loadedProjectsRef = useRef<Set<string>>(new Set());
   const loadingProjectRef = useRef<string | null>(null);
@@ -229,7 +218,7 @@ export function ServiceTree() {
       try {
         setLoading(true);
         const projects = (await window.go.main.App.ListProtoProjects()) || [];
-        setProtoProjects(projects as any);
+        setProtoProjects(projects);
         const initialProjectId = projects.some(p => p.id === activeProjectId) ? activeProjectId : projects[0]?.id ?? null;
         setActiveProjectId(initialProjectId);
       } catch {
@@ -240,20 +229,23 @@ export function ServiceTree() {
     })();
   }, []);
 
+  const visibleFiles = useMemo(
+    () => protoFiles.filter((f) => (activeProjectId ? f.projectId === activeProjectId : false)),
+    [protoFiles, activeProjectId]
+  );
+
+  const onClearProtos = useCallback(() => {
+    if (!activeProjectId) return;
+    loadedProjectsRef.current.delete(activeProjectId);
+    for (const file of visibleFiles) removeProtoFile(file.path, file.projectId);
+    window.go.main.App.ClearProtoSources(activeProjectId).catch(() => {});
+    clearProtoSourcesForProject(activeProjectId);
+  }, [activeProjectId, visibleFiles, removeProtoFile, clearProtoSourcesForProject]);
+
   useEffect(() => {
     const onImportFile = () => handlersRef.current.handleImportFile();
     const onImportDir = () => handlersRef.current.handleImportDir();
     const onReflection = () => handlersRef.current.handleReflection();
-    const onClearProtos = () => {
-      if (!activeProjectId) return;
-      loadedProjectsRef.current.delete(activeProjectId);
-      const visible = protoFiles.filter((f) => f.projectId === activeProjectId);
-      for (const f of visible) {
-        removeProtoFile(f.path, f.projectId);
-      }
-      window.go.main.App.ClearProtoSources(activeProjectId).catch(() => {});
-      clearProtoSourcesForProject(activeProjectId);
-    };
     const onReloadProtos = () => handlersRef.current.handleReload();
     document.addEventListener("rpccall:import-file", onImportFile);
     document.addEventListener("rpccall:import-dir", onImportDir);
@@ -267,12 +259,7 @@ export function ServiceTree() {
       document.removeEventListener("rpccall:clear-protos", onClearProtos);
       document.removeEventListener("rpccall:reload-protos", onReloadProtos);
     };
-  }, [activeProjectId, protoFiles, removeProtoFile, clearProtoSourcesForProject]);
-
-  const visibleFiles = useMemo(
-    () => protoFiles.filter((f) => (activeProjectId ? f.projectId === activeProjectId : false)),
-    [protoFiles, activeProjectId]
-  );
+  }, [onClearProtos]);
 
   const groups = useMemo<ProtoGroup[]>(() => {
     const map = new Map<string, ProtoFile[]>();
@@ -292,6 +279,7 @@ export function ServiceTree() {
   }, [visibleFiles]);
 
   useEffect(() => {
+    setError(null);
     if (!activeProjectId) return;
     if (loadedProjectsRef.current.has(activeProjectId)) return;
     if (loadingProjectRef.current === activeProjectId) return;
@@ -400,7 +388,8 @@ export function ServiceTree() {
     setLoading(true);
     try {
       const files = await window.go.main.App.OpenProtoFileDialog(activeProjectId);
-      if (files) {
+      if (files?.length) {
+        setCollapsed(false);
         files.forEach((f: any) => addProtoFile(f));
         await refreshProtoSources(activeProjectId);
       }
@@ -420,7 +409,8 @@ export function ServiceTree() {
     setLoading(true);
     try {
       const files = await window.go.main.App.OpenProtoDirDialog(activeProjectId);
-      if (files) {
+      if (files?.length) {
+        setCollapsed(false);
         files.forEach((f: any) => addProtoFile(f));
         await refreshProtoSources(activeProjectId);
       }
@@ -444,6 +434,7 @@ export function ServiceTree() {
     try {
       const services = await window.go.main.App.ListServicesViaReflection(activeProjectId, address);
       if (services && services.length > 0) {
+        setCollapsed(false);
         addProtoFile({
           path: `reflection://${address}`,
           projectId: activeProjectId,
@@ -479,178 +470,21 @@ export function ServiceTree() {
   handlersRef.current.handleReflection = handleReflection;
   handlersRef.current.handleReload = handleReload;
 
-  const handleCreateProject = async () => {
-    const name = newProjectName.trim();
-    if (!name || creatingProject) return;
-    try {
-      setCreatingProject(true);
-      const created = await window.go.main.App.CreateProtoProject(name);
-      if (!created) return;
-      setProtoProjects([...(protoProjects || []), created as any]);
-      setActiveProjectId((created as any).id || null);
-      setNewProjectName("");
-      setShowCreateProject(false);
-      setError(null);
-    } catch (e: any) {
-      setError(typeof e === "string" ? e : e?.message || String(e));
-    } finally {
-      setCreatingProject(false);
-    }
-  };
-
   return (
-    <div className="flex flex-col h-full bg-[var(--surface-1)]">
-      <div className="px-3 py-2 border-b border-[var(--line-soft)] space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1 min-w-0 flex-1 basis-[150px] pr-2">
-            <div className="relative flex-1 min-w-[96px]">
-              <select
-                value={activeProjectId ?? protoProjects[0]?.id ?? ""}
-                onChange={(e) => {
-                  const nextProjectId = e.target.value || null;
-                  setActiveProjectId(nextProjectId);
-                  if (activeTabId && nextProjectId) {
-                    updateTab(activeTabId, { projectId: nextProjectId });
-                  }
-                }}
-                className="ui-input h-8 w-full pr-7 appearance-none"
-                disabled={protoProjects.length === 0}
-              >
-                {protoProjects.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
-                ))}
-              </select>
-              <ChevronDown
-                size={12}
-                className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
-              />
-            </div>
-            <IconButton
-              className="h-8 w-7 shrink-0 relative z-10"
-              title={t("decode.newProject")}
-              onClick={() => {
-                setShowCreateProject((v) => !v);
-                setError(null);
-              }}
-            >
-              <Plus size={12} />
-            </IconButton>
-          </div>
-          <div className="flex flex-wrap items-center justify-end gap-1 shrink-0 pl-2 border-l border-[var(--line-soft)]">
-            <div className="h-4 w-4 flex items-center justify-center">
-              {loading && <Loader2 size={14} className="animate-spin text-[var(--state-info)]" />}
-            </div>
-            <IconButton
-              size="sm"
-              className="h-7 w-7 shrink-0 border-[var(--line-soft)] bg-[var(--surface-0)]"
-              title={t("services.importFile")}
-              onClick={handleImportFile}
-              disabled={loading}
-            >
-              <Import size={12} />
-            </IconButton>
-            <IconButton
-              size="sm"
-              className="h-7 w-7 shrink-0 border-[var(--line-soft)] bg-[var(--surface-0)]"
-              title={t("services.importDir")}
-              onClick={handleImportDir}
-              disabled={loading}
-            >
-              <FolderSearch size={12} />
-            </IconButton>
-            <IconButton
-              size="sm"
-              className="h-7 w-7 shrink-0 border-[var(--line-soft)] bg-[var(--surface-0)]"
-              title={t("services.reflection")}
-              onClick={handleReflection}
-              disabled={loading}
-            >
-              <Wifi size={12} />
-            </IconButton>
-            {visibleFiles.length > 0 && (
-              <>
-                <IconButton
-                  size="sm"
-                  className="h-7 w-7 shrink-0 border-[var(--line-soft)] bg-[var(--surface-0)]"
-                  title={t("services.reload")}
-                  onClick={handleReload}
-                  disabled={loading}
-                >
-                  <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-                </IconButton>
-                <IconButton
-                  size="sm"
-                  tone="danger"
-                  className="h-7 w-7 shrink-0 border-[var(--line-soft)] bg-[var(--surface-0)]"
-                  title={t("services.clearAll")}
-                  onClick={() => {
-                    if (!activeProjectId) return;
-                    loadedProjectsRef.current.delete(activeProjectId);
-                    const visible = protoFiles.filter((f) => f.projectId === activeProjectId);
-                    for (const f of visible) {
-                      removeProtoFile(f.path, f.projectId);
-                    }
-                    window.go.main.App.ClearProtoSources(activeProjectId).catch(() => {});
-                    clearProtoSourcesForProject(activeProjectId);
-                  }}
-                >
-                  <Trash2 size={12} />
-                </IconButton>
-              </>
-            )}
-          </div>
-        </div>
-        {showCreateProject && (
-          <div className="flex items-center gap-1">
-            <Input
-              value={newProjectName}
-              onChange={(e) => setNewProjectName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") handleCreateProject();
-                if (e.key === "Escape") {
-                  setShowCreateProject(false);
-                  setNewProjectName("");
-                }
-              }}
-              className="h-7 flex-1"
-              placeholder={t("decode.newProjectName")}
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck={false}
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              className="h-7 w-7 px-0"
-              onClick={handleCreateProject}
-              disabled={!newProjectName.trim() || creatingProject}
-              title={t("common.save")}
-            >
-              {creatingProject ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="h-7 w-7 px-0"
-              onClick={() => {
-                setShowCreateProject(false);
-                setNewProjectName("");
-              }}
-              title={t("common.cancel")}
-            >
-              <X size={12} />
-            </Button>
-          </div>
-        )}
-      </div>
+    <div data-proto-panel className={cn("flex min-h-0 flex-col overflow-hidden bg-[var(--surface-1)]",
+      collapsed ? "shrink-0" : "flex-1")}>
+      <ProjectPicker key={activeProjectId} />
+      <SidebarHeader collapsed={collapsed} setCollapsed={setCollapsed} controls="proto-list" label={`Proto (${groups.length})`}>
+        <ProtoActions loading={loading} hasFiles={visibleFiles.length > 0} importFile={handleImportFile}
+          importDir={handleImportDir} reflection={handleReflection} reload={handleReload} clear={onClearProtos} />
+      </SidebarHeader>
 
-      {changes && (
+      {!collapsed && changes && (
         <button onClick={handleReload} className="shrink-0 text-left px-3 py-2 text-xs bg-[var(--state-info)]/10 text-[var(--state-info)]">
           <RefreshCw size={12} className="inline mr-1" />{t("rpc.protoChanged")}
         </button>
       )}
-      {warnings.length > 0 && (
+      {!collapsed && warnings.length > 0 && (
         <details className="shrink-0 max-h-24 overflow-y-auto px-3 py-1.5 text-[11px] break-all text-[var(--state-warn)]">
           <summary className="cursor-pointer">{t("rpc.protoWarning", { count: warnings.length })}</summary>
           {warnings.map((w, i) => <p key={i} className="select-text">{w}</p>)}
@@ -662,7 +496,7 @@ export function ServiceTree() {
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto">
+      <div id="proto-list" className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain", collapsed && "hidden")}>
         {groups.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-[var(--text-muted)] text-xs px-4 text-center gap-2">
             <FolderOpen size={32} className="opacity-30" />

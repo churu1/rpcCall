@@ -391,6 +391,7 @@ interface Window {
         SaveAddressTLSSettings: (settings: AddressTLSSettings) => Promise<AddressTLSSettings | null>;
         ListProtoProjects: () => Promise<ProtoProject[] | null>;
         CreateProtoProject: (name: string) => Promise<ProtoProject | null>;
+        RenameProtoProject: (projectId: string, name: string) => Promise<ProtoProject>;
         DeleteProtoProject: (projectId: string) => Promise<void>;
         LoadSavedProtos: (projectId: string) => Promise<any[] | null>;
         ListProtoSources: (projectId: string) => Promise<{ id: number; projectId: string; sourceType: string; path: string; importPaths: string[]; createdAt: string }[] | null>;

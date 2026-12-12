@@ -699,6 +699,30 @@ func (s *Store) CreateProtoProject(name string) (*ProtoProject, error) {
 	return nil, fmt.Errorf("failed to allocate project id for %s", name)
 }
 
+// RenameProtoProject keeps the ID used by saved sources, requests and history.
+func (s *Store) RenameProtoProject(projectID, name string) (*ProtoProject, error) {
+	projectID = strings.TrimSpace(projectID)
+	name = strings.TrimSpace(name)
+	if projectID == "" || name == "" {
+		return nil, fmt.Errorf("project id and name are required")
+	}
+	var project ProtoProject
+	err := s.db.QueryRow(`
+		UPDATE proto_projects SET name = ? WHERE id = ?
+		RETURNING id, name, created_at
+	`, name, projectID).Scan(&project.ID, &project.Name, &project.CreatedAt)
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("project not found")
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed: proto_projects.name") {
+			return nil, fmt.Errorf("project name already exists")
+		}
+		return nil, err
+	}
+	return &project, nil
+}
+
 func (s *Store) UpsertProtoProject(id, name string) (*ProtoProject, error) {
 	id = strings.TrimSpace(id)
 	name = strings.TrimSpace(name)

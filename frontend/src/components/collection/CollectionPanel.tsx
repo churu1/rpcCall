@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useAppStore } from "@/store/app-store";
 import { IconButton } from "@/components/ui/IconButton";
+import { SidebarHeader, type SidebarSection } from "@/components/layout/SidebarHeader";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { openSavedRequest } from "@/lib/request-runner";
@@ -28,11 +29,10 @@ const itemKey = (item: Item) => (isRequest(item) ? "request-" : "collection-") +
 const smallIcon = "h-6 w-6 border-transparent bg-transparent shrink-0";
 const changed = () => document.dispatchEvent(new CustomEvent("rpccall:collections-changed"));
 
-export function CollectionPanel() {
+export function CollectionPanel({ collapsed, setCollapsed, fill }: SidebarSection & { fill: boolean }) {
   const { t } = useTranslation();
   const [collections, setCollections] = useState<AppCollection[]>([]);
   const [expanded, setExpanded] = useState(new Set<number>());
-  const [collapsed, setCollapsed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [text, setText] = useState("");
   const [revision, setRevision] = useState(0);
@@ -41,7 +41,7 @@ export function CollectionPanel() {
   const [modal, setModal] = useState<Modal>();
   const [dropTarget, setDropTarget] = useState("");
   const dragged = useRef<Item>();
-  const query = searchOpen && !collapsed ? text.trim() : "";
+  const query = searchOpen ? text.trim() : "";
   const search = useCollectionSearch(query, revision);
   const matches = useMemo(() => {
     const grouped = new Map<number, SavedRequest[]>();
@@ -166,17 +166,10 @@ export function CollectionPanel() {
   const pending = loading || (!!query && !search);
 
   return (
-    <div data-collection-panel className="flex flex-col min-h-0 shrink-0 max-h-[40%] overflow-hidden border-t border-[var(--line-soft)]">
-      <div className="flex h-8 shrink-0 items-center gap-1 border-b border-[var(--line-soft)] px-2">
-        <button
-          className="flex min-w-0 flex-1 items-center gap-1 text-[11px] font-medium tracking-wide text-[var(--text-muted)] hover:text-[var(--text-normal)]"
-          onClick={() => setCollapsed(v => !v)}
-          aria-expanded={!collapsed}
-          title={t("collection:help")}
-        >
-          {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-          <span className="truncate">{t("collections.title")} ({collections.length})</span>
-        </button>
+    <div data-collection-panel className={cn("flex flex-col min-h-0 overflow-hidden border-t border-[var(--line-soft)]",
+      collapsed ? "shrink-0" : fill ? "flex-1" : "shrink-0 max-h-[40%]")}>
+      <SidebarHeader collapsed={collapsed} setCollapsed={setCollapsed} controls="collection-list"
+        label={`${t("collections.title")} (${collections.length})`} title={t("collection:help")}>
         <IconButton size="sm" title={t("collection:search")} aria-label={t("collection:search")}
           className={smallIcon} tone={searchOpen ? "primary" : "neutral"} onClick={() => {
             setSearchOpen(collapsed || !searchOpen);
@@ -189,54 +182,53 @@ export function CollectionPanel() {
           className={smallIcon} onClick={() => setModal({ type: "name" })}>
           <Plus size={14} />
         </IconButton>
-      </div>
+      </SidebarHeader>
       {!collapsed && searchOpen && (
         <div className="shrink-0 p-1">
           <Input dense autoFocus value={text} onChange={e => setText(e.target.value)} placeholder={t("collection:search")}
             onKeyDown={e => { if (e.key === "Escape") { setText(""); setSearchOpen(false); } }} />
         </div>
       )}
-      {!collapsed && (
-        <div data-collection-list className="flex min-h-0 flex-col overflow-y-auto overscroll-contain pb-1">
-          {(error || search?.error) && (
-            <button className="shrink-0 break-all p-2 text-left text-[11px] text-[var(--state-error)]"
-              onClick={() => { setError(""); changed(); }}>
-              {error || search?.error}
-            </button>
-          )}
-          {(pending || !filtered.length) && (
-            <div className="shrink-0 px-3 py-2 text-[11px] text-[var(--text-muted)]">
-              {pending ? t("collections.loading") : query ? t("collection:empty") : t("collections.noCollections")}
-            </div>
-          )}
-          {filtered.map((col, index) => {
-            const open = !!query || expanded.has(col.id);
-            return (
-              <div key={col.id} className="shrink-0">
-                <div data-collection-id={col.id} {...rowProps(col, filtered)}>
-                  <button className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left" aria-expanded={open}
-                    onClick={() => toggle(col.id)} disabled={!!query} title={col.name}>
-                    {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                    <FolderOpen size={12} className="shrink-0 text-[var(--text-muted)]" />
-                    <span className="flex-1 truncate">{col.name}</span>
-                    <span className="text-[10px] text-[var(--text-muted)]">{query ? (matches.get(col.id)?.length ?? 0) + "/" : ""}{col.requestCount}</span>
-                  </button>
-                  {!!col.requestCount && !query && (
-                    <IconButton size="sm" className={smallIcon} title={t("collection:run")} aria-label={t("collection:run")}
-                      onClick={() => setModal({ type: "run", collection: col })}>
-                      <Play size={12} />
-                    </IconButton>
-                  )}
-                  {actions(col, filtered, index)}
-                </div>
-                {query ? requests(matches.get(col.id) ?? []) : open && (
-                  <ExpandedRequests collectionId={col.id} revision={revision}>{requests}</ExpandedRequests>
+      <div data-collection-list id="collection-list" className={cn("min-h-0 flex-col overflow-y-auto overscroll-contain",
+        collapsed ? "hidden" : "flex pb-1", fill && "flex-1")}>
+        {(error || search?.error) && (
+          <button className="shrink-0 break-all p-2 text-left text-[11px] text-[var(--state-error)]"
+            onClick={() => { setError(""); changed(); }}>
+            {error || search?.error}
+          </button>
+        )}
+        {(pending || !filtered.length) && (
+          <div className="shrink-0 px-3 py-2 text-[11px] text-[var(--text-muted)]">
+            {pending ? t("collections.loading") : query ? t("collection:empty") : t("collections.noCollections")}
+          </div>
+        )}
+        {filtered.map((col, index) => {
+          const open = !!query || expanded.has(col.id);
+          return (
+            <div key={col.id} className="shrink-0">
+              <div data-collection-id={col.id} {...rowProps(col, filtered)}>
+                <button className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left" aria-expanded={open}
+                  onClick={() => toggle(col.id)} disabled={!!query} title={col.name}>
+                  {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  <FolderOpen size={12} className="shrink-0 text-[var(--text-muted)]" />
+                  <span className="flex-1 truncate">{col.name}</span>
+                  <span className="text-[10px] text-[var(--text-muted)]">{query ? (matches.get(col.id)?.length ?? 0) + "/" : ""}{col.requestCount}</span>
+                </button>
+                {!!col.requestCount && !query && (
+                  <IconButton size="sm" className={smallIcon} title={t("collection:run")} aria-label={t("collection:run")}
+                    onClick={() => setModal({ type: "run", collection: col })}>
+                    <Play size={12} />
+                  </IconButton>
                 )}
+                {actions(col, filtered, index)}
               </div>
-            );
-          })}
-        </div>
-      )}
+              {query ? requests(matches.get(col.id) ?? []) : open && (
+                <ExpandedRequests collectionId={col.id} revision={revision}>{requests}</ExpandedRequests>
+              )}
+            </div>
+          );
+        })}
+      </div>
       {modal?.type === "edit" && <SaveRequestDialog request={modal.request} onClose={() => setModal(undefined)} />}
       {modal?.type === "run" && <RunCollectionDialog collection={modal.collection} onClose={() => setModal(undefined)} />}
       {modal && (modal.type === "name" || modal.type === "delete") && (
