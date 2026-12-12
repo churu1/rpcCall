@@ -58,6 +58,15 @@
     "errors": "Errors",
     "requestMeta": "Request metadata"
   },
+  "workspace": {
+    "duplicate": "Duplicate request",
+    "copyName": "{{title}} copy",
+    "reopen": "Reopen closed tab",
+    "sidebar": "Sidebar width",
+    "request": "Request pane width",
+    "history": "History panel height",
+    "resize": "Drag or use arrow keys to resize. Double-click to reset."
+  },
   "app": {
     "title": "RpcCall"
   },

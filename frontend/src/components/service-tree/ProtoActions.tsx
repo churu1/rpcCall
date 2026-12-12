@@ -3,11 +3,11 @@ import { useTranslation } from "react-i18next";
 import * as Popover from "@radix-ui/react-popover";
 import { BookOpen, LocateFixed, Search, Ellipsis, FolderSearch, Import, Loader2, RefreshCw, Trash2, Wifi } from "lucide-react";
 import { IconButton } from "@/components/ui/IconButton";
-import { useAppStore } from "@/store/app-store";
 import { useFontScaleStore } from "@/store/font-scale-store";
 import { cn } from "@/lib/utils";
 
 interface Props {
+  width: number;
   loading: boolean;
   hasFiles: boolean;
   importFile: () => void;
@@ -22,10 +22,9 @@ interface Props {
 
 const smallIcon = "h-6 w-6 shrink-0 border-transparent bg-transparent";
 
-export function ProtoActions({ loading, hasFiles, importFile, importDir, reflection, reload, clear, search, locate, inspect }: Props) {
+export function ProtoActions({ width, loading, hasFiles, importFile, importDir, reflection, reload, clear, search, locate, inspect }: Props) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const width = useAppStore(s => s.sidebarWidth);
   const scale = useFontScaleStore(s => s.scale);
   const actions = [
     ...(hasFiles ? [{ label: t("protoNav.search"), Icon: Search, run: search }] : []),

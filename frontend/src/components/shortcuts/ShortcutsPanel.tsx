@@ -12,6 +12,8 @@ const shortcutGroups = [
     items: [
       { keys: "⌘ K", descKey: "shortcuts.commandPalette" },
       { keys: "⌘ T", descKey: "shortcuts.newTab" },
+      { keys: "⌘ D", descKey: "workspace.duplicate" },
+      { keys: "⌘ ⇧ T", descKey: "workspace.reopen" },
       { keys: "⌘ W", descKey: "shortcuts.closeTab" },
       { keys: "⌘ Enter", descKey: "shortcuts.sendRequest" },
       { keys: "⌘ ⇧ D", descKey: "shortcuts.openDecode" },

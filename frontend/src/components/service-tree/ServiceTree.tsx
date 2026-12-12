@@ -214,7 +214,7 @@ function ProtoGroupNode({
   );
 }
 
-export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
+export function ServiceTree({ width, collapsed, setCollapsed }: SidebarSection & { width: number }) {
   const { t } = useTranslation();
   const protoFiles = useAppStore(state => state.protoFiles);
   const activeProjectId = useAppStore(state => state.activeProjectId);
@@ -541,7 +541,7 @@ export function ServiceTree({ collapsed, setCollapsed }: SidebarSection) {
       collapsed ? "shrink-0" : "flex-1")}>
       <ProjectPicker key={activeProjectId} />
       <SidebarHeader collapsed={collapsed} setCollapsed={setCollapsed} controls="proto-list" label={`Proto (${groups.length})`}>
-        <ProtoActions loading={loading} hasFiles={visibleFiles.length > 0} importFile={handleImportFile}
+        <ProtoActions width={width} loading={loading} hasFiles={visibleFiles.length > 0} importFile={handleImportFile}
           importDir={handleImportDir} reflection={handleReflection} reload={handleReload} clear={onClearProtos}
           search={() => { setCollapsed(false); setSearchOpen(collapsed || !searchOpen); }}
           locate={activeMethod ? locate : undefined} inspect={current ? () => setSchema(current) : undefined} />

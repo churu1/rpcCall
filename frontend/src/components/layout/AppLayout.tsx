@@ -1,4 +1,5 @@
-import { useRef, useState, useCallback, useEffect } from "react";
+import { SplitHandle, usePaneSize } from "./SplitHandle";
+import { useState, useCallback, useEffect } from "react";
 import { useAppStore } from "@/store/app-store";
 import { useThemeStore } from "@/store/theme-store";
 import { useTranslation } from "react-i18next";
@@ -22,32 +23,20 @@ import { AISettingsPanel } from "@/components/ai/AISettingsPanel";
 import { HelpPanel } from "@/components/help/HelpPanel";
 
 export function AppLayout() {
-  const { sidebarWidth, setSidebarWidth, loadDefaultAddress } = useAppStore();
+  const loadDefaultAddress = useAppStore(s => s.loadDefaultAddress);
   const [storageIssue, setStorageIssue] = useState("");
-  const [isResizing, setIsResizing] = useState(false);
-  const sidebarRef = useRef<HTMLDivElement>(null);
+  const [viewport, setViewport] = useState(() => ({width:window.innerWidth, height:window.innerHeight}));
+  useEffect(() => {
+    const resize = () => setViewport({width:window.innerWidth,height:window.innerHeight});
+    window.addEventListener("resize",resize);
+    return () => window.removeEventListener("resize",resize);
+  }, []);
+  const sidebar = usePaneSize("sidebar", 180, Math.max(180,Math.min(500,viewport.width-470)));
+  const minimum = Math.min(50,Math.max(20,Math.ceil(21000 / Math.max(1,viewport.width-sidebar.value-10))));
+  const request = usePaneSize("request", minimum, 100-minimum);
   const proto = useSidebarSection("proto");
   const collections = useSidebarSection("collections");
   const { t, i18n } = useTranslation();
-
-  const handleMouseDown = useCallback(() => {
-    setIsResizing(true);
-    document.body.style.userSelect = "none";
-    document.body.style.cursor = "col-resize";
-    const handleMouseMove = (e: MouseEvent) => {
-      const newWidth = Math.max(180, Math.min(500, e.clientX));
-      setSidebarWidth(newWidth);
-    };
-    const handleMouseUp = () => {
-      setIsResizing(false);
-      document.body.style.userSelect = "";
-      document.body.style.cursor = "";
-      document.removeEventListener("mousemove", handleMouseMove);
-      document.removeEventListener("mouseup", handleMouseUp);
-    };
-    document.addEventListener("mousemove", handleMouseMove);
-    document.addEventListener("mouseup", handleMouseUp);
-  }, [setSidebarWidth]);
 
   const { theme, toggleTheme } = useThemeStore();
   const [showEnvEditor, setShowEnvEditor] = useState(false);
@@ -160,39 +149,34 @@ export function AppLayout() {
       <div className="flex flex-1 min-h-0">
         {/* Sidebar */}
         <div
-          ref={sidebarRef}
           className="bg-[var(--color-sidebar)] border-r border-[var(--line-soft)] shrink-0 flex flex-col overflow-hidden"
-          style={{ width: sidebarWidth }}
+          style={{ width: sidebar.value }}
         >
-          <ServiceTree {...proto} />
+          <ServiceTree width={sidebar.value} {...proto} />
           <CollectionPanel {...collections} fill={proto.collapsed} />
         </div>
 
-        {/* Resize handle */}
-        <div
-          className="w-1 hover:bg-[var(--state-info)]/45 cursor-col-resize shrink-0 transition-colors"
-          onMouseDown={handleMouseDown}
-          style={isResizing ? { backgroundColor: "var(--state-info)" } : undefined}
-        />
+        <SplitHandle pane={sidebar} />
 
         {/* Main content */}
         <div className="flex flex-col flex-1 min-w-0">
           <AddressBar />
           <div className="flex flex-1 min-h-0">
             {/* Request panel */}
-            <div className="flex-1 border-r border-[var(--line-soft)] min-w-0 overflow-hidden p-1.5">
+            <div data-request-panel className="min-w-0 shrink-0 overflow-hidden p-1.5 pr-0"
+              style={{ width: "calc(" + request.value + "% - 2.5px)" }}>
               <Card className="h-full overflow-hidden">
                 <RequestEditor />
               </Card>
             </div>
-            {/* Response panel */}
-            <div className="flex-1 min-w-[420px] overflow-hidden p-1.5 pl-0">
+            <SplitHandle pane={request} />
+            <div data-response-panel className="min-w-0 flex-1 overflow-hidden p-1.5 pl-0">
               <Card className="h-full overflow-hidden">
                 <ResponseViewer />
               </Card>
             </div>
           </div>
-          <HistoryPanel />
+          <HistoryPanel viewportHeight={viewport.height} />
         </div>
       </div>
     </div>

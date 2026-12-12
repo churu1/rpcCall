@@ -1,4 +1,4 @@
-import { draftSession, parseDrafts } from "@/lib/request-data";
+import { detachedDraft, draftSession, parseDrafts } from "@/lib/request-data";
 import { create } from "zustand";
 import type { ProtoImportSource } from "@/lib/proto-import-groups";
 import { fetchProtoSources, type ProtoSourcesLoadStatus } from "@/lib/proto-source-api";
@@ -107,9 +107,12 @@ interface AppState {
   protoSourcesStatus: Record<string, ProtoSourcesLoadStatus>;
   activeProjectId: string | null;
   tabs: Tab[];
+  closedTabs: {index: number; draft: ReturnType<typeof detachedDraft>}[];
+  placeholderId?: string;
+  duplicateTab: (id: string, title: string) => void;
+  reopenTab: () => void;
   activeTabId: string | null;
   defaultAddress: string;
-  sidebarWidth: number;
 
   addProtoFile: (file: ProtoFile) => void;
   removeProtoFile: (path: string, projectId?: string) => void;
@@ -134,8 +137,6 @@ interface AppState {
   loadDefaultAddress: () => Promise<void>;
   setDefaultAddress: (address: string) => Promise<void>;
   clearDefaultAddress: () => Promise<void>;
-
-  setSidebarWidth: (width: number) => void;
 }
 
 let tabCounter = 0;
@@ -224,8 +225,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   protoSourcesByProject: {},
   protoSourcesStatus: {},
   ...initialSession(),
+  closedTabs: [],
   defaultAddress: "",
-  sidebarWidth: 280,
 
   addProtoFile: (file) => {
     const safeFile = { ...file, services: file.services ?? [] };
@@ -321,6 +322,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     set((state) => ({
       tabs: [...state.tabs, tab],
+      placeholderId: undefined,
       activeTabId: tab.id,
     }));
     if (defaultAddress) {
@@ -329,34 +331,32 @@ export const useAppStore = create<AppState>((set, get) => ({
     return tab.id;
   },
 
-  removeTab: (id) => {
-    const fallbackTabs: Array<{ id: string; address: string }> = [];
-    set((state) => {
-      const newTabs = state.tabs.filter((t) => t.id !== id);
-      if (newTabs.length === 0) {
-        const tab = createTab();
-        const defaultAddress = applyDefaultAddressToTab(tab, state.defaultAddress);
-        if (defaultAddress) {
-          fallbackTabs.push({ id: tab.id, address: defaultAddress });
-        }
-        return { tabs: [tab], activeTabId: tab.id };
-      }
-      const newActiveId =
-        state.activeTabId === id
-          ? newTabs[Math.min(state.tabs.findIndex((t) => t.id === id), newTabs.length - 1)]?.id
-          : state.activeTabId;
-      return { tabs: newTabs, activeTabId: newActiveId };
-    });
-    const fallbackTab = fallbackTabs[0];
-    if (fallbackTab) {
-      loadDefaultAddressTls(fallbackTab.id, fallbackTab.address, get);
-    }
-  },
+  duplicateTab: (id, title) => set(state => {
+    const index = state.tabs.findIndex(tab => tab.id === id);
+    if (index < 0) return state;
+    const copy = { ...createTab(), ...detachedDraft(state.tabs[index]), title, restored: true };
+    const tabs = [...state.tabs];
+    tabs.splice(index + 1, 0, copy);
+    return { tabs, activeTabId:copy.id, placeholderId:undefined };
+  }),
+
+  reopenTab: () => set(state => {
+    const [recent, ...closedTabs] = state.closedTabs;
+    if (!recent) return state;
+    const tab = { ...createTab(), ...recent.draft, restored: true };
+    const tabs = state.tabs.filter(t => t.id !== state.placeholderId);
+    tabs.splice(recent.index, 0, tab);
+    return { tabs, activeTabId:tab.id, closedTabs, placeholderId:undefined };
+  }),
+
+  removeTab: id => get().removeTabsByIds([id]),
 
   setActiveTab: (id) => set({ activeTabId: id }),
 
   updateTab: (id, updates) =>
     set((state) => ({
+      placeholderId: state.placeholderId === id && Object.keys(updates).some(key => key !== "projectId")
+        ? undefined : state.placeholderId,
       tabs: state.tabs.map((t) => {
         if (t.id !== id) return t;
         const next = { ...t, ...updates };
@@ -435,6 +435,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     const fallbackTabs: Array<{ id: string; address: string }> = [];
     set((state) => {
       const idSet = new Set(ids);
+      const removed = state.tabs.map((tab,index) => ({tab,index}))
+        .filter(({tab}) => idSet.has(tab.id) && tab.id !== state.placeholderId);
+      // In a bulk close, recover the active tab first, then the rightmost neighbors.
+      removed.sort((a,b) => Number(b.tab.id === state.activeTabId) - Number(a.tab.id === state.activeTabId) || b.index - a.index);
+      const closedTabs = [
+        ...removed.slice(0,10).map(({tab,index}) => ({index,draft:detachedDraft(tab)})),
+        ...state.closedTabs,
+      ].slice(0,10);
       const newTabs = state.tabs.filter((t) => !idSet.has(t.id));
       if (newTabs.length === 0) {
         const tab = createTab();
@@ -442,7 +450,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (defaultAddress) {
           fallbackTabs.push({ id: tab.id, address: defaultAddress });
         }
-        return { tabs: [tab], activeTabId: tab.id };
+        return { tabs: [tab], activeTabId: tab.id, placeholderId:tab.id, closedTabs };
       }
       let newActiveId = state.activeTabId;
       if (idSet.has(state.activeTabId ?? "")) {
@@ -456,7 +464,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         newActiveId = survivorId ?? newTabs[newTabs.length - 1].id;
       }
-      return { tabs: newTabs, activeTabId: newActiveId };
+      return { tabs: newTabs, activeTabId: newActiveId, closedTabs };
     });
     const fallbackTab = fallbackTabs[0];
     if (fallbackTab) {
@@ -471,8 +479,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       newTabs.splice(toIndex, 0, moved);
       return { tabs: newTabs };
     }),
-
-  setSidebarWidth: (width) => set({ sidebarWidth: width }),
 }));
 
 // The response, event subscriptions and loading state only live in memory.

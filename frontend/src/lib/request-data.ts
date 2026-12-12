@@ -54,6 +54,15 @@ export function findMethod(files: ProtoFile[], projectId: string, req: Pick<Save
   return ambiguous ? undefined : candidate;
 }
 
+// A duplicate or recovered draft must not overwrite a saved collection request.
+export function detachedDraft(tab: Tab) {
+  const {title, method, projectId, address, requestBody, metadata, useTls, tlsAddress, certPath,
+    keyPath, caPath, timeoutSec, chainSteps} = tab;
+  return {title, method: method && {...method}, projectId, address, requestBody,
+    metadata: metadata.map(entry => ({...entry})), useTls, tlsAddress, certPath, keyPath, caPath,
+    timeoutSec, chainSteps: chainSteps?.map(step => ({...step}))};
+}
+
 function toDraft(tab: Tab) {
   const { title, method, projectId, address, requestBody, metadata, useTls, tlsAddress, certPath, keyPath, caPath,
     timeoutSec, chainSteps, collectionRequestId, savedRequest, savedSnapshot, isDirty } = tab;

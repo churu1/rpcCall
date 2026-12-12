@@ -1,3 +1,5 @@
+import { useSidebarSection } from "@/components/layout/SidebarHeader";
+import { SplitHandle, usePaneSize } from "@/components/layout/SplitHandle";
 import { replayMethod } from "@/lib/request-runner";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -32,7 +34,7 @@ export interface HistoryDetail extends HistoryEntry {
   caPath: string;
 }
 
-export function HistoryPanel() {
+export function HistoryPanel({ viewportHeight }: { viewportHeight: number }) {
   const { t } = useTranslation();
   const { addTab, updateTab, setActiveProjectId } = useAppStore.getState();
   const projects = useAppStore(s => s.protoProjects);
@@ -53,7 +55,8 @@ export function HistoryPanel() {
   const [loadError, setLoadError] = useState("");
   const [replayError, setReplayError] = useState("");
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
-  const [collapsed, setCollapsed] = useState(false);
+  const {collapsed, setCollapsed} = useSidebarSection("history");
+  const pane = usePaneSize("history", 140, Math.max(140,Math.min(580, Math.floor(viewportHeight*0.44))));
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [compareIds, setCompareIds] = useState<Set<number>>(new Set());
   const [diffData, setDiffData] = useState<{ left: HistoryDetail; right: HistoryDetail } | null>(null);
@@ -201,8 +204,11 @@ export function HistoryPanel() {
   };
 
   return (
-    <div data-history-panel className={cn("border-t border-[var(--line-soft)] bg-[var(--surface-1)]", collapsed ? "h-8" : "h-48")}>
-      <div className="flex items-center justify-between px-3 h-8 border-b border-[var(--line-soft)]">
+    <>
+    {!collapsed && <SplitHandle pane={pane} />}
+    <div data-history-panel className="flex max-h-[52%] shrink-0 flex-col overflow-hidden border-t border-[var(--line-soft)] bg-[var(--surface-1)]"
+      style={{height:collapsed ? "2rem" : pane.value}}>
+      <div className="flex shrink-0 items-center justify-between px-3 h-8 border-b border-[var(--line-soft)]">
         <button
           className="flex items-center gap-1 text-xs font-medium uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-normal)]"
           onClick={() => setCollapsed(!collapsed)}
@@ -253,7 +259,7 @@ export function HistoryPanel() {
       </div>
       {(loadError || replayError) && <div role="alert" className="max-h-12 overflow-auto break-all px-3 text-xs text-[var(--state-error)]">{loadError || replayError}</div>}
       {!collapsed && (
-        <div className="flex flex-col" style={{ height: "calc(100% - 2rem)" }}>
+        <div className="flex min-h-0 flex-1 flex-col">
           {(entries.length > 0 || filtering) && (
             <div className="flex items-center gap-1 px-2 py-1 border-b border-[var(--line-soft)] shrink-0">
               <Search size={11} className="text-[var(--text-muted)] shrink-0" />
@@ -374,5 +380,6 @@ export function HistoryPanel() {
         />
       )}
     </div>
+    </>
   );
 }

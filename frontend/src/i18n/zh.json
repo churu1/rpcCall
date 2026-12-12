@@ -58,6 +58,15 @@
     "errors": "错误",
     "requestMeta": "请求元数据"
   },
+  "workspace": {
+    "duplicate": "复制请求",
+    "copyName": "{{title}} 副本",
+    "reopen": "恢复上次关闭的标签页",
+    "sidebar": "侧栏宽度",
+    "request": "请求区宽度",
+    "history": "历史区高度",
+    "resize": "拖动或使用方向键调整，双击恢复默认值"
+  },
   "app": {
     "title": "RpcCall"
   },

@@ -3,6 +3,8 @@ import { useAppStore } from "@/store/app-store";
 import { useTranslation } from "react-i18next";
 import {
   Bookmark,
+  Copy,
+  Undo2,
   Plus,
   Send,
   FileSearch,
@@ -104,6 +106,13 @@ export function CommandPalette() {
     ];
   }, [folderGroups, t]);
 
+  const duplicate = useCallback(() => {
+    const store = useAppStore.getState();
+    const tab = store.getActiveTab();
+    if (tab) store.duplicateTab(tab.id, t("workspace.copyName", {title:tab.title}));
+  }, [t]);
+  const reopen = useAppStore(s => s.reopenTab);
+  const canReopen = useAppStore(s => !!s.closedTabs.length);
   const commands = useMemo<CommandItem[]>(() => {
     const items: CommandItem[] = [
       {
@@ -114,6 +123,14 @@ export function CommandPalette() {
         shortcut: "⌘ T",
         action: () => { addTab(); close(); },
       },
+      {
+        id: "duplicate", label: t("workspace.duplicate"), category: "GRPC",
+        icon: <Copy size={14} />, shortcut: "⌘ D", action: () => { duplicate(); close(); },
+      },
+      ...(canReopen ? [{
+        id: "reopen", label: t("workspace.reopen"), category: "GRPC",
+        icon: <Undo2 size={14} />, shortcut: "⌘ ⇧ T", action: () => { reopen(); close(); },
+      }] : []),
       {
         id: "invoke",
         label: t("command.invoke"),
@@ -332,7 +349,7 @@ export function CommandPalette() {
       },
     ];
     return items;
-  }, [addTab, theme, toggleTheme, t]);
+  }, [addTab, theme, toggleTheme, t, duplicate, reopen, canReopen]);
 
   const close = useCallback(() => {
     setOpen(false);
@@ -423,16 +440,26 @@ export function CommandPalette() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
+      if (e.defaultPrevented || e.isComposing || e.altKey) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [data-tab-menu]')) return;
+      if (!open && document.querySelector(".fixed.inset-0.z-50")) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "k") {
         e.preventDefault();
         setOpen((prev) => !prev);
         return;
       }
 
-      if ((e.metaKey || e.ctrlKey) && e.key === "t") {
+      if (open) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "d") {
         e.preventDefault();
-        addTab();
+        if (!e.repeat) duplicate();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (e.shiftKey) reopen();
+        else addTab();
         return;
       }
 
@@ -499,7 +526,7 @@ export function CommandPalette() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [addTab, activeTabId, increaseFontScale, decreaseFontScale, resetFontScale]);
+  }, [open, duplicate, reopen, addTab, activeTabId, increaseFontScale, decreaseFontScale, resetFontScale]);
 
   useEffect(() => {
     if (open) {
@@ -509,6 +536,7 @@ export function CommandPalette() {
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (e.nativeEvent.isComposing) return;
       if (e.key === "Escape") {
         e.preventDefault();
         close();

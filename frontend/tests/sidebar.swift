@@ -43,7 +43,7 @@ window.go={ main:{ App:new Proxy(app,{get:(target,key)=>async (...args)=>target[
 window.runtime={EventsOn:()=>()=>{}, EventsOff:()=>{}};
 """#
 
-let scenarios = try ["collections","proto","history","diff"].map {
+let scenarios = try ["collections","proto","history","diff","tabs"].map {
     try String(contentsOfFile: "tests/ui/\($0).js", encoding: .utf8)
 }.joined(separator: "\n")
 let checks = #"""

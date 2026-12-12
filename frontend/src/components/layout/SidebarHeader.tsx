@@ -6,7 +6,7 @@ export interface SidebarSection {
   setCollapsed: (collapsed: boolean) => void;
 }
 
-export function useSidebarSection(name: "proto" | "collections"): SidebarSection {
+export function useSidebarSection(name: "proto" | "collections" | "history"): SidebarSection {
   const key = `rpccall:${name}-collapsed`;
   const [collapsed, setState] = useState(() => {
     try { return localStorage.getItem(key) === "true"; }
@@ -35,6 +35,7 @@ export function SidebarHeader({ collapsed, setCollapsed, controls, label, title,
       <button
         className="flex min-w-0 flex-1 items-center gap-1 text-[11px] font-medium tracking-wide text-[var(--text-muted)] hover:text-[var(--text-normal)]"
         onClick={() => setCollapsed(!collapsed)}
+        aria-label={label}
         aria-controls={controls}
         aria-expanded={!collapsed}
         title={title ?? label}

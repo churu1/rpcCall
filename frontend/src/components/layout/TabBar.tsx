@@ -1,5 +1,5 @@
 import { Input } from "@/components/ui/Input";
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useRef, useEffect, useLayoutEffect } from "react";
 import { useAppStore } from "@/store/app-store";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
@@ -15,7 +15,7 @@ interface ContextMenuState {
 
 export function TabBar() {
   const { t } = useTranslation();
-  const { tabs, activeTabId, setActiveTab, addTab, reorderTabs } = useAppStore();
+  const { tabs, activeTabId, setActiveTab, addTab, reorderTabs, duplicateTab, reopenTab, closedTabs } = useAppStore();
   const { requestClose, requestCloseByIds, dialog } = useTabClose();
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -23,6 +23,17 @@ export function TabBar() {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const dragCounterRef = useRef(0);
+  const current = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    current.current?.scrollIntoView({block:"nearest",inline:"nearest"});
+  }, [activeTabId]);
+  useLayoutEffect(() => {
+    const el = menu.current;
+    if (!el || !contextMenu) return;
+    el.style.left = Math.max(4, Math.min(contextMenu.x, window.innerWidth-el.offsetWidth-4)) + "px";
+    el.style.top = Math.max(4, Math.min(contextMenu.y, window.innerHeight-el.offsetHeight-4)) + "px";
+  }, [contextMenu]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -138,6 +149,9 @@ export function TabBar() {
         {tabs.map((tab, index) => (
           <div
             key={tab.id}
+            ref={tab.id === activeTabId ? current : undefined}
+            data-tab-id={tab.id}
+            aria-current={tab.id === activeTabId ? "page" : undefined}
             draggable={renaming !== tab.id}
             onDragStart={(e) => handleDragStart(e, index)}
             onDragEnd={handleDragEnd}
@@ -182,6 +196,7 @@ export function TabBar() {
               <span className="text-amber-500 text-[10px] leading-none shrink-0" title={t("tab.unsavedTitle")}>●</span>
             )}
             <button
+              title={t("tab.close")}
               className="opacity-0 group-hover:opacity-100 hover:bg-[var(--surface-1)] rounded p-0.5 transition-opacity"
               onClick={(e) => {
                 e.stopPropagation();
@@ -201,7 +216,8 @@ export function TabBar() {
       </IconButton>
       {contextMenu && (
         <div
-          className="fixed z-50 min-w-[140px] py-1 bg-[var(--surface-0)] border border-[var(--line-soft)] rounded-md shadow-xl text-xs"
+          data-tab-menu ref={menu}
+          className="fixed z-50 min-w-[160px] max-h-[90vh] overflow-auto py-1 bg-[var(--surface-0)] border border-[var(--line-soft)] rounded-md shadow-xl text-xs"
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -209,6 +225,13 @@ export function TabBar() {
             onClick={() => { setRenaming(contextMenu.tabId); setContextMenu(null); }}>
             {t("rpc.rename")}
           </button>
+          <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--surface-2)]" onClick={() => {
+            const selected = tabs.find(tab => tab.id === contextMenu.tabId);
+            if (selected) duplicateTab(selected.id, t("workspace.copyName", {title:selected.title}));
+            setContextMenu(null);
+          }}>{t("workspace.duplicate")}</button>
+          <button className="w-full px-3 py-1.5 text-left hover:bg-[var(--surface-2)] disabled:opacity-50" disabled={!closedTabs.length}
+            onClick={() => { reopenTab(); setContextMenu(null); }}>{t("workspace.reopen")}</button>
           <button
             className="w-full text-left px-3 py-1.5 hover:bg-[var(--surface-2)] text-[var(--text-normal)]"
             onClick={() => closeTab(contextMenu.tabId)}

@@ -79,3 +79,24 @@ test("never guess between services with the same short name", () => {
   files[0].services.pop();
   assert.equal(findMethod(files, "A", old).serviceName,"alpha.Lab");
 });
+
+test("duplicate and reopen use independent drafts without a live response or save target", async () => {
+  const { detachedDraft } = await import("../src/lib/request-data.ts");
+  const original = {
+    ...savedFields(saved), id:"tab-10", title:"lab", method, projectId:"A",
+    requestBody:"{}", responseBody:"private", isLoading:true, collectionRequestId:41,
+    savedRequest:{id:41}, savedSnapshot:"snap", isDirty:true, chainResults:[{}],
+    chainSteps:[{serviceName:"lab.S",body:"old"}], statusCode:"OK",
+  };
+  const draft=detachedDraft(original);
+  for(const key of ["id","responseBody","isLoading","collectionRequestId","savedRequest","savedSnapshot","isDirty","chainResults","statusCode"])
+    assert.ok(!(key in draft),key);
+  assert.equal(draft.timeoutSec,7);
+  assert.equal(draft.useTls,true);
+  assert.equal(draft.certPath,"certA");
+  assert.equal(draft.projectId,"A");
+  draft.chainSteps[0].body="new";
+  draft.metadata[0].value="new";
+  assert.equal(original.chainSteps[0].body,"old");
+  assert.equal(original.metadata[0].value,"A");
+});
