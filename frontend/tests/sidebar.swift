@@ -219,6 +219,7 @@ let checks = #"""
   for (const el of [picker,proto.parentElement,header.parentElement]) {
     check(el.scrollWidth<=el.clientWidth+1,"Toolbar overflows narrow sidebar");
   }
+  check(header.clientWidth>=65,"Favorites label has only "+header.clientWidth+" px at 180px");
   const more = proto.parentElement.querySelector('button[title="更多操作"]');
   check(more && more.offsetWidth>0,"Missing narrow Proto menu");
   more.click();

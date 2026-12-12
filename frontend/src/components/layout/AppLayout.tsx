@@ -1,6 +1,7 @@
 import { SplitHandle, usePaneSize } from "./SplitHandle";
 import { useState, useCallback, useEffect } from "react";
 import { useAppStore } from "@/store/app-store";
+import { useFontScaleStore } from "@/store/font-scale-store";
 import { useThemeStore } from "@/store/theme-store";
 import { useTranslation } from "react-i18next";
 import { Sun, Moon, Keyboard, Languages, Sparkles, HelpCircle } from "lucide-react";
@@ -31,6 +32,7 @@ export function AppLayout() {
     window.addEventListener("resize",resize);
     return () => window.removeEventListener("resize",resize);
   }, []);
+  const scale = useFontScaleStore(s => s.scale) / 100;
   const sidebar = usePaneSize("sidebar", 180, Math.max(180,Math.min(500,viewport.width-470)));
   const minimum = Math.min(50,Math.max(20,Math.ceil(21000 / Math.max(1,viewport.width-sidebar.value-10))));
   const request = usePaneSize("request", minimum, 100-minimum);
@@ -151,6 +153,7 @@ export function AppLayout() {
         <div
           className="bg-[var(--color-sidebar)] border-r border-[var(--line-soft)] shrink-0 flex flex-col overflow-hidden"
           style={{ width: sidebar.value }}
+          data-compact-sidebar={sidebar.value / scale < 240 ? "" : undefined}
         >
           <ServiceTree width={sidebar.value} {...proto} />
           <CollectionPanel {...collections} fill={proto.collapsed} />
@@ -160,7 +163,7 @@ export function AppLayout() {
 
         {/* Main content */}
         <div className="flex flex-col flex-1 min-w-0">
-          <AddressBar />
+          <AddressBar compact={(viewport.width - sidebar.value - 5) / scale < 560} />
           <div className="flex flex-1 min-h-0">
             {/* Request panel */}
             <div data-request-panel className="min-w-0 shrink-0 overflow-hidden p-1.5 pr-0"

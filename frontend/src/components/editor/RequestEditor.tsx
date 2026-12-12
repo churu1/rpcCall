@@ -522,12 +522,12 @@ export function RequestEditor() {
 
   return (
     <div className="flex flex-col h-full overflow-hidden bg-[var(--surface-1)]" ref={containerRef} tabIndex={-1}>
-      <div className="border-b border-[var(--line-soft)] min-h-[33px] relative" style={{ display: "grid", gridTemplateColumns: (activePanel === "body" || activePanel === "metadata") ? "1fr auto" : "1fr" }}>
-        <div className="overflow-x-auto scrollbar-none flex items-center" style={{ minWidth: 0 }}>
+      <div className="flex flex-wrap items-center shrink-0 border-b border-[var(--line-soft)]">
+        <div className="min-w-0 flex-[1_1_150px] overflow-x-auto scrollbar-none flex items-center">
           <PanelTabs tabs={panels} active={activePanel} onChange={setActivePanel} />
         </div>
         {(activePanel === "body" || activePanel === "metadata") && (
-          <div className="flex items-center gap-1 pr-2 shrink-0 border-l border-[var(--line-soft)] pl-2">
+          <div className="flex items-center gap-1 px-2 max-w-full overflow-x-auto [&>*]:shrink-0 border-l border-[var(--line-soft)]">
             {activePanel === "body" && tab.method && (
               <IconButton
                 onClick={handleAIGenerate}

@@ -34,7 +34,14 @@ const methodTypeI18nKeys: Record<MethodType, string> = {
   bidi_streaming: "addressBar.bidiStream",
 };
 
-export function AddressBar() {
+const compactLabels: Record<MethodType, string> = {
+  unary: "U",
+  server_streaming: "SS",
+  client_streaming: "CS",
+  bidi_streaming: "BD",
+};
+
+export function AddressBar({ compact = false }: { compact?: boolean }) {
   const { t } = useTranslation();
   const { activeTabId, tabs, updateTab, defaultAddress, setDefaultAddress, clearDefaultAddress } = useAppStore();
   const { send, stop, reviewDialog } = useGrpc();
@@ -176,19 +183,20 @@ export function AddressBar() {
   return (
     <>
     {reviewDialog}
-    <div className="flex items-center gap-2 px-3 py-2 border-b border-[var(--line-soft)] bg-[var(--surface-1)]">
-      {methodLabel && (
-        <span
+    <div className={cn("flex items-center shrink-0 border-b border-[var(--line-soft)] bg-[var(--surface-1)]",
+      compact ? "gap-[4px] px-[6px] py-[4px]" : "gap-2 px-3 py-2")}>
+      {methodLabel && methodType && (
+        <span title={methodLabel} aria-label={methodLabel}
           className={cn(
             "text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--line-soft)] shrink-0",
             methodColor
           )}
         >
-          {methodLabel}
+          {compact ? compactLabels[methodType] : methodLabel}
         </span>
       )}
 
-      <div className="relative flex-1" ref={dropdownRef}>
+      <div className="relative flex-1 min-w-0" ref={dropdownRef}>
         <div className="flex items-center rounded-md focus-within:ring-2 focus-within:ring-[var(--focus-ring)]/25">
           <Input
             type="text"
@@ -208,7 +216,7 @@ export function AddressBar() {
               if (!showDropdown) loadAddresses();
               setShowDropdown(!showDropdown);
             }}
-            className="px-1.5 py-1.5 border border-l-0 border-[var(--line-strong)] bg-[var(--surface-2)] rounded-r-md hover:bg-[var(--surface-1)] transition-colors h-8 flex items-center"
+            className={cn("py-1.5 border border-l-0 border-[var(--line-strong)] bg-[var(--surface-2)] rounded-r-md hover:bg-[var(--surface-1)] transition-colors h-8 flex items-center", compact ? "px-[4px]" : "px-1.5")}
             title={t("addressBar.selectAddress")}
           >
             <ChevronDown size={14} className={cn("text-[var(--text-muted)] transition-transform", showDropdown && "rotate-180")} />
@@ -216,7 +224,7 @@ export function AddressBar() {
           <IconButton
             size="sm"
             onClick={() => document.dispatchEvent(new CustomEvent("rpccall:save-request"))}
-            className="ml-1"
+            className={compact ? "ml-[3px] w-[28px] shrink-0" : "ml-1"}
             title={t("addressBar.saveToCollection")}
           >
             <Save size={14} />
@@ -229,7 +237,7 @@ export function AddressBar() {
                 setSaveName("");
                 setShowSaveInput(!showSaveInput);
               }}
-              className="ml-1"
+              className={compact ? "ml-[3px] w-[28px] shrink-0" : "ml-1"}
               title={t("addressBar.saveAddress")}
             >
               <Bookmark size={14} />
@@ -385,7 +393,7 @@ export function AddressBar() {
           }}
           className="w-10 bg-[var(--surface-1)] text-xs text-center px-1 py-1.5 rounded-l-md border border-r-0 border-[var(--line-strong)] focus:outline-none text-[var(--text-normal)]"
         />
-        <span className="text-xs text-[var(--text-muted)] bg-[var(--surface-1)] border border-l-0 border-[var(--line-strong)] px-1.5 py-[6px] rounded-r-md select-none">
+        <span className={cn("text-xs text-[var(--text-muted)] bg-[var(--surface-1)] border border-l-0 border-[var(--line-strong)] py-[6px] rounded-r-md select-none", compact ? "px-[4px]" : "px-1.5")}>
           s
         </span>
       </div>
@@ -438,7 +446,7 @@ export function AddressBar() {
         )}
       </div>
 
-      <IconButton size="sm" title={t("rpc.preview")} disabled={!tab.method}
+      <IconButton size="sm" className={compact ? "w-[28px] shrink-0" : undefined} title={t("rpc.preview")} disabled={!tab.method}
         onClick={async () => {
           setReveal(false);
           try { setPreview(await prepareRequest(tab)); }
@@ -449,6 +457,7 @@ export function AddressBar() {
       <Button
         className={cn(
           "flex items-center gap-1.5 px-4 py-1.5 rounded-md text-sm font-medium transition-colors shrink-0 h-8",
+          compact && "px-[8px] [&>svg]:hidden",
           tab.isLoading
             ? "bg-[var(--state-error)] hover:bg-[var(--state-error)]/80 text-white"
             : "bg-[var(--state-info)] hover:bg-[var(--state-info)]/80 text-white",

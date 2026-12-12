@@ -283,3 +283,17 @@ input:not([type="number"]):not([type="checkbox"]):not([type="radio"]):not([type=
   visibility: hidden !important;
   pointer-events: none !important;
 }
+
+/* Leave room for the section name even at 180 px with enlarged text. */
+[data-compact-sidebar] .sidebar-header {
+  gap: 2px;
+  padding-inline: 5px;
+}
+[data-compact-sidebar] .sidebar-header > button[aria-controls] {
+  font-size: min(0.6875rem, 13px);
+  gap: 2px;
+}
+[data-compact-sidebar] .sidebar-header > button:not([aria-controls]) {
+  width: 24px;
+  height: 24px;
+}

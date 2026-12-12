@@ -31,7 +31,7 @@ interface HeaderProps extends SidebarSection {
 
 export function SidebarHeader({ collapsed, setCollapsed, controls, label, title, children }: HeaderProps) {
   return (
-    <div className="flex h-8 shrink-0 items-center gap-1 border-b border-[var(--line-soft)] bg-[var(--color-sidebar)] px-2">
+    <div className="sidebar-header flex h-8 shrink-0 items-center gap-1 border-b border-[var(--line-soft)] bg-[var(--color-sidebar)] px-2">
       <button
         className="flex min-w-0 flex-1 items-center gap-1 text-[11px] font-medium tracking-wide text-[var(--text-muted)] hover:text-[var(--text-normal)]"
         onClick={() => setCollapsed(!collapsed)}

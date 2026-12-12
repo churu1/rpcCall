@@ -368,15 +368,15 @@ export function ResponseViewer() {
 
   return (
     <div className="flex flex-col h-full bg-[var(--surface-1)]" ref={containerRef} tabIndex={-1}>
-      <div className="flex items-center justify-between border-b border-[var(--line-soft)]">
-        <div className="flex items-center overflow-x-auto scrollbar-none">
+      <div className="flex flex-wrap items-center shrink-0 border-b border-[var(--line-soft)]">
+        <div className="min-w-0 flex-[1_1_150px] flex items-center overflow-x-auto scrollbar-none">
           <PanelTabs
             active={activePanel}
             onChange={(k) => setActivePanel(k)}
             tabs={responseTabs}
           />
         </div>
-        <div className="flex items-center gap-1 px-2 text-xs shrink-0">
+        <div className="flex items-center gap-1 px-2 text-xs max-w-full overflow-x-auto whitespace-nowrap [&>*]:shrink-0 empty:hidden">
           {tab.statusCode && tab.statusCode !== "OK" && tab.method && (
             <IconButton
               onClick={handleAIDiagnose}
@@ -427,13 +427,13 @@ export function ResponseViewer() {
             </Button>
           )}
           {tab.statusCode && (
-            <span className={cn("flex items-center gap-1 font-medium", statusColor)}>
+            <span className={cn("order-first flex items-center gap-1 font-medium", statusColor)}>
               {tab.statusCode === "OK" ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
               <Badge tone={tab.statusCode === "OK" ? "success" : "danger"}>{tab.statusCode}</Badge>
             </span>
           )}
           {tab.elapsedMs !== null && (
-            <span className="flex items-center gap-1 text-[var(--text-muted)]">
+            <span className="order-first flex items-center gap-1 text-[var(--text-muted)]">
               <Clock size={12} />
               {tab.elapsedMs}ms
             </span>

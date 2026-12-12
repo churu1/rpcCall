@@ -19,6 +19,27 @@
   });
   click("发送");
   await wait(()=>response.textContent.includes("local-response"));
+  const tabsWidth = (scope,label) => button(label,scope).parentElement.parentElement.clientWidth;
+  const resizeRequest = find('[data-split="request"]');
+  const sendButton = button("发送");
+  const endpoint = [...document.querySelectorAll("input")].find(input=>input.value===address);
+  check(endpoint?.clientWidth>=90 && sendButton.getBoundingClientRect().right<=window.innerWidth,
+    "Address layout clipped ("+endpoint?.clientWidth+", "+sendButton.getBoundingClientRect().right+" of "+window.innerWidth+")");
+  const sidebarHandle = find('[data-split="sidebar"]');
+  key(sidebarHandle,"End");
+  await wait(()=>sidebarHandle.getAttribute("aria-valuenow")===sidebarHandle.getAttribute("aria-valuemax"));
+  check(endpoint.clientWidth>=90 && sendButton.getBoundingClientRect().right<=window.innerWidth,
+    "Max sidebar clips address ("+endpoint.clientWidth+", "+sendButton.getBoundingClientRect().right+" of "+window.innerWidth+")");
+  sidebarHandle.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));
+  await wait(()=>Number(sidebarHandle.getAttribute("aria-valuenow"))===280);
+  key(resizeRequest,"End");
+  await wait(()=>Number(resizeRequest.getAttribute("aria-valuenow"))>50);
+  check(tabsWidth(response,"响应")>=70,"Response tabs lost ("+tabsWidth(response,"响应")+" px)");
+  key(resizeRequest,"Home");
+  await wait(()=>Number(resizeRequest.getAttribute("aria-valuenow"))<50);
+  check(tabsWidth(request,"请求体")>=70,"Request tabs lost ("+tabsWidth(request,"请求体")+" px)");
+  resizeRequest.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));
+  await wait(()=>Number(resizeRequest.getAttribute("aria-valuenow"))===50);
   check(calls.length===1 && !calls[0].approval.confirmedProduction,"Unexpected call count for local request");
   click("无环境");
   await wait(()=>buttonLike("GuardedLocal"));
