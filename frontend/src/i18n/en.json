@@ -426,7 +426,7 @@
     "environment": "Environments",
     "environmentDesc": "Use templates such as {{host}} in addresses, request bodies and metadata. The resolved address appears below the input. Click the eye to preview the request. Set a color and mark production environments manually to require confirmation for benchmarks and collection runs. Existing environments start unmarked.",
     "collections": "Collections",
-    "collectionsDesc": "Click the save icon beside the address to save a request with assertions. Update it or save a copy. Search, drag to reorder or move, and use the menu to edit or duplicate requests. Click the heading to collapse. Collections use up to 40% of the sidebar.",
+    "collectionsDesc": "Click + next to Collections to create a collection. Select a method, click the save icon beside the address, then choose a collection or enter a new name. Add assertions if needed. Update a saved request or save a copy. Search, drag to reorder or move, and use the menu to edit or duplicate requests. Click the heading to collapse. Collections use up to 40% of the sidebar.",
     "history": "History",
     "historyDesc": "Open a history record to restore the request, resolved address, TLS, project, call type and timeout. Older records may use the current project to infer the method. ⌘+click two entries to compare.",
     "historyTip": "⌘+Click to compare",

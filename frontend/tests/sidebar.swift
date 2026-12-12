@@ -1,19 +1,28 @@
 // Run after npm run build. Exercise the shipped CSS and React tree in a fresh,
-// nonpersistent macOS WebView with a local, read-only Wails fixture.
+// nonpersistent macOS WebView with an in-memory Wails fixture.
 import Cocoa
 import WebKit
 
 let fixture = #"""
 const rows = (n, build) => Array.from({length:n}, (_,i) => build(i+1));
+const method = {serviceName:"local.Service1",methodName:"Echo",methodType:"unary",fullName:"local.Service1.Echo"};
+localStorage.setItem("rpccall-lang","zh");
+localStorage.setItem("rpccall:request-drafts:v1",JSON.stringify({
+  version:1,activeIndex:0,tabs:[{title:"Echo",projectId:"sample",method,requestBody:"{}",
+    address:"127.0.0.1:1",timeoutSec:7,metadata:[]}]
+}));
 let folders = 0, requestsLoaded = 0;
+let created, saved;
 const app = {
   ListProtoProjects: () => [{id:"sample",name:"Sample"}],
   LoadSavedProtos: () => [{projectId:"sample",path:"/sample/test.proto",
-    services:rows(80,i=>({name:"Service"+i,fullName:"local.Service"+i,methods:[]}))}],
-  ListCollections: () => rows(folders,id=>({id,name:"Folder "+id,requestCount:50})),
+    services:rows(80,i=>({name:"Service"+i,fullName:"local.Service"+i,methods:i===1?[method]:[]}))}],
+  SaveCollection: name => created = {id:1,name,requestCount:0},
+  SaveRequestToCollection: request => saved = {...request,id:1},
+  ListCollections: () => created ? [{...created,requestCount:saved?1:0}] : rows(folders,id=>({id,name:"Folder "+id,requestCount:50})),
   ListCollectionRequests: id => {
     requestsLoaded++;
-    return rows(50,n=>({id:n,name:"Request "+n,collectionId:id}));
+    return rows(50,n=>({...saved,id:n,name:"Request "+n,collectionId:id}));
   },
   CheckProtoChanges: () => ({changed:false}),
   GetDefaultAddress: () => "",
@@ -25,13 +34,23 @@ window.runtime={EventsOn:()=>()=>{}, EventsOff:()=>{}};
 let checks = #"""
 (async () => {
   const find = s => document.querySelector(s);
-  const wait = async predicate => {
-    for (let i=0;i<150;i++) {
-      if (predicate()) return;
-      await new Promise(r=>setTimeout(r,20));
+  // WebKit throttles timers in offscreen windows. Wait for the DOM change itself.
+  const wait = predicate => new Promise((resolve,reject) => {
+    const observer = new MutationObserver(check);
+    const timer = setTimeout(()=>finish(Error("Timed out waiting for " + predicate)),3000);
+    function finish(error) {
+      observer.disconnect();
+      clearTimeout(timer);
+      if (error) reject(error); else resolve();
     }
-    throw Error("Timed out waiting for " + predicate);
-  };
+    function check() {
+      const root = find("#root");
+      if (root.textContent.includes("界面渲染出错")) finish(Error(root.innerText));
+      else if (predicate()) finish();
+    }
+    observer.observe(document.body,{childList:true,subtree:true,attributes:true,characterData:true});
+    check();
+  });
   const check = (value,message) => { if (!value) throw Error(message); };
   const refresh = n => {
     folders=n;
@@ -46,8 +65,36 @@ let checks = #"""
     tree.clientHeight > 50, "Favorites pushed the service tree out of view");
   bounded();
   const empty = panel.offsetHeight;
+  const dialog = () => find("[data-collection-dialog]");
+  const save = () => dialog()?.querySelector("button.ui-btn-primary");
+  const close = async () => {
+    dialog().querySelector('button[aria-label="关闭"]').click();
+    await wait(()=>!dialog());
+  };
+  const openSave = async () => {
+    find('button[title="保存请求到集合"]').click();
+    await wait(()=>dialog()?.querySelector("input")?.value==="local.Service1/Echo");
+  };
+  await openSave();
+  check(save().disabled,"Cannot save without a collection");
+  await close();
+  panel.querySelector('button[title="新建集合"]').click();
+  await wait(()=>dialog()?.querySelector("input")===document.activeElement);
+  const field = dialog().querySelector("input");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,"First");
+  field.dispatchEvent(new Event("input",{bubbles:true}));
+  await wait(()=>save()?.disabled===false);
+  save().click();
+  await wait(()=>!dialog() && find('[data-collection-id] button[title="First"]'));
+  await openSave();
+  await wait(()=>save()?.disabled===false);
+  save().click();
+  await wait(()=>!dialog() && find('[data-collection-id] button[title="运行集合"]'));
+  check(saved.collectionId===created.id && saved.methodName==="Echo" && saved.timeoutSec===7,"Lost request context");
+  check(requestsLoaded===0,"Saving expanded a collection");
+  created=undefined;
   refresh(1);
-  await wait(()=>find("[data-collection-id]"));
+  await wait(()=>find('[data-collection-id] button[title="Folder 1"]'));
   check(empty < sidebar.clientHeight*0.3 && panel.offsetHeight < sidebar.clientHeight*0.3, "Small collections stretched");
   await wait(()=>find("[data-collection-id] button"));
   check(requestsLoaded===0,"Fetched collapsed contents");
@@ -74,6 +121,20 @@ let checks = #"""
   header.click();
   await wait(()=>find('[data-collection-id="80"]'));
   bounded();
+  const first = find('[data-collection-id="1"]');
+  for (const label of ["重命名","删除"]) {
+    first.querySelector('button[title="更多操作"]').click();
+    const action = () => [...document.querySelectorAll('[role="dialog"] button')]
+      .find(button=>button.textContent.trim()===label);
+    await wait(action);
+    action().click();
+    await wait(()=>dialog()?.innerText.includes(label));
+    await close();
+    check(first.isConnected,"Closing the action removed the collection");
+  }
+  first.querySelector('button[title="运行集合"]').click();
+  await wait(()=>dialog()?.innerText.includes("Request 50"));
+  await close();
   window.webkit.messageHandlers.result.postMessage("PASS");
 })().catch(e=>window.webkit.messageHandlers.result.postMessage(String(e)));
 """#
